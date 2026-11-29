@@ -1,4 +1,4 @@
-/// Cell and date parsing for bank statements. Pure Dart, no packages.
+// Cell and date parsing for bank statements. Pure Dart, no packages.
 
 /// Text form of a cell, trimmed. Whole-number doubles print without ".0" so an
 /// account number stored as a number still reads as "1310175114".
