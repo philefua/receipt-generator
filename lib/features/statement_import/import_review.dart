@@ -1,0 +1,408 @@
+import 'models/parsed_txn.dart';
+import 'rules/category_type.dart';
+import 'rules/import_categorizer.dart';
+import 'rules/import_rules.dart';
+import 'statement_classifier.dart';
+import 'statement_parser.dart';
+
+int _kobo(double v) => (v * 100).round();
+double _money(int kobo) => kobo / 100.0;
+
+/// What a line of the review list stands for.
+enum ReviewRowType {
+  /// One debit on the statement.
+  spending,
+
+  /// The bank charges (commission, stamp duty, VAT, levy) that belong to one
+  /// transfer, shown as one line. Rows not tied to a transfer stand alone.
+  bankCharges,
+}
+
+/// One line of the review list. Immutable: it is rebuilt whenever the user
+/// changes a tick, a category or a rule.
+class ReviewRow {
+  /// Stable for one statement: "r<index>" for a debit, "g<ref>" for the
+  /// charges of a transfer, "u<index>" for a charge with no transfer.
+  final String id;
+  final ReviewRowType type;
+  final DateTime date;
+  final String title;
+  final String? subtitle;
+
+  /// The bank's own text, for the detail sheet.
+  final String? bankText;
+
+  /// Positive amount in naira (or the business's currency).
+  final double amount;
+
+  /// Row in the source sheet (1-based).
+  final int sourceRow;
+
+  /// The payee a saved rule would be stored under. Null for bank charges and
+  /// rows with no payee.
+  final String? payee;
+
+  /// The category the row would be posted under, or null when none is usable.
+  final String? categoryId;
+
+  /// True when the user picked the category on this screen.
+  final bool categoryChanged;
+
+  /// Ticked rows are the ones that would be posted.
+  final bool selected;
+
+  /// Why the row started unticked, when it did.
+  final String? skipLabel;
+
+  /// Why the row needs a human look. Only set on rows that are ticked.
+  final String? flagReason;
+
+  /// The payee is one of the owner's own names.
+  final bool ownerTransfer;
+
+  const ReviewRow({
+    required this.id,
+    required this.type,
+    required this.date,
+    required this.title,
+    this.subtitle,
+    this.bankText,
+    required this.amount,
+    required this.sourceRow,
+    this.payee,
+    this.categoryId,
+    this.categoryChanged = false,
+    required this.selected,
+    this.skipLabel,
+    this.flagReason,
+    this.ownerTransfer = false,
+  });
+
+  bool get flagged => flagReason != null;
+}
+
+/// A row that never becomes an expense (money in, reversals). Shown on
+/// request so every row of the file can be found.
+class LeftOutRow {
+  final ParsedTxn txn;
+  final String reason;
+
+  const LeftOutRow(this.txn, this.reason);
+
+  DateTime get date => txn.date;
+  double get amount => txn.isDebit ? txn.debit : txn.credit;
+  String get title =>
+      (txn.counterparty != null && txn.counterparty!.isNotEmpty)
+          ? txn.counterparty!
+          : txn.description;
+}
+
+class ReviewBuild {
+  final List<ReviewRow> rows;
+  final List<LeftOutRow> leftOut;
+
+  const ReviewBuild(this.rows, this.leftOut);
+}
+
+class ReviewSummary {
+  final int totalRows;
+  final int selectedRows;
+  final int skippedRows;
+  final int flaggedRows;
+  final int leftOutRows;
+  final double selectedTotal;
+
+  const ReviewSummary({
+    required this.totalRows,
+    required this.selectedRows,
+    required this.skippedRows,
+    required this.flaggedRows,
+    required this.leftOutRows,
+    required this.selectedTotal,
+  });
+}
+
+ReviewSummary summarizeReview(ReviewBuild build) {
+  var selected = 0;
+  var flagged = 0;
+  var kobo = 0;
+  for (final r in build.rows) {
+    if (r.selected) {
+      selected++;
+      kobo += _kobo(r.amount);
+    }
+    if (r.flagged) flagged++;
+  }
+  return ReviewSummary(
+    totalRows: build.rows.length,
+    selectedRows: selected,
+    skippedRows: build.rows.length - selected,
+    flaggedRows: flagged,
+    leftOutRows: build.leftOut.length,
+    selectedTotal: _money(kobo),
+  );
+}
+
+/// Rows that share a suggested category.
+class ReviewGroup {
+  final String? categoryId;
+  final String name;
+  final List<ReviewRow> rows;
+
+  const ReviewGroup(this.categoryId, this.name, this.rows);
+
+  int get selectedCount => rows.where((r) => r.selected).length;
+
+  double get selectedTotal {
+    var kobo = 0;
+    for (final r in rows) {
+      if (r.selected) kobo += _kobo(r.amount);
+    }
+    return _money(kobo);
+  }
+}
+
+/// Groups rows by category, sorted by category name. Rows with no category
+/// come last.
+List<ReviewGroup> groupRows(
+  List<ReviewRow> rows,
+  String Function(String? categoryId) nameOf,
+) {
+  final map = <String?, List<ReviewRow>>{};
+  for (final r in rows) {
+    map.putIfAbsent(r.categoryId, () => []).add(r);
+  }
+  final groups = [
+    for (final e in map.entries) ReviewGroup(e.key, nameOf(e.key), e.value),
+  ];
+  groups.sort((a, b) {
+    if (a.categoryId == null) return b.categoryId == null ? 0 : 1;
+    if (b.categoryId == null) return -1;
+    return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  });
+  return groups;
+}
+
+String skipReasonLabel(SkipReason reason) => switch (reason) {
+      SkipReason.inflow => 'Money in',
+      SkipReason.reversal => 'Reversed',
+      SkipReason.ignored => 'Ignored',
+      SkipReason.personalAccount => 'Personal account',
+      SkipReason.skipPattern => 'Savings or another skipped word',
+      SkipReason.ownerTransferNotCounted =>
+        'Transfer to your own account (not counted)',
+    };
+
+String? _decisionFlag(CategoryDecision d, String? categoryId) {
+  if (!d.flagged) return null;
+  final type = d.type;
+  if (d.unmappedType && type != null) {
+    return '${type.label} is not set to one of your categories yet.';
+  }
+  if (d.source == CategorySource.ownerFallback) {
+    return 'Transfer to your own account with no note.';
+  }
+  return categoryId == null
+      ? 'No category matched. Choose one.'
+      : 'No category matched.';
+}
+
+String _leftOutReason(ParsedTxn t) {
+  switch (t.kind) {
+    case TxnKind.inflow:
+      return 'Money in';
+    case TxnKind.reversal:
+      return t.isCredit ? 'Money returned by a reversal' : 'Reversed transfer';
+    case TxnKind.ignored:
+      return 'Ignored';
+    default:
+      return 'Left out';
+  }
+}
+
+const String _chargesUnmapped =
+    'Bank charges are not set to one of your categories yet.';
+
+/// Turns a classified statement into the lines of the review list.
+///
+/// Nothing is written anywhere. The user's choices on the review screen are
+/// passed in as [categoryOverrides] and [selectionOverrides] (by row id), so
+/// the list can be rebuilt after the rules change without losing them.
+///
+/// Lines:
+///  - every debit that can be spending (expense, owner transfer, savings)
+///  - one "Bank charges" line per transfer that has charges, or one per
+///    charge that could not be tied to a transfer
+/// Everything else (money in, reversals) goes to [ReviewBuild.leftOut].
+///
+/// A line is flagged when it is ticked and still needs a person to look at
+/// it: no category matched, the category type is not mapped yet, or the row
+/// had a problem while it was read.
+ReviewBuild buildReview({
+  required ParseResult parsed,
+  required ClassificationResult classification,
+  required ImportRules rules,
+  required AccountRole role,
+  Set<String>? usableCategoryIds,
+  Map<String, String> categoryOverrides = const {},
+  Map<String, bool> selectionOverrides = const {},
+}) {
+  bool usable(String? id) =>
+      id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
+
+  final categorizer =
+      ImportCategorizer(rules, usableCategoryIds: usableCategoryIds);
+
+  final issueByRow = <int, String>{};
+  for (final i in [...parsed.issues, ...classification.issues]) {
+    final r = i.sheetRow;
+    if (r != null) issueByRow.putIfAbsent(r, () => i.message);
+  }
+
+  final rows = <ReviewRow>[];
+  final leftOut = <LeftOutRow>[];
+  final byTxn = Map<ParsedTxn, ReviewRow>.identity();
+  final coveredFees = Set<ParsedTxn>.identity();
+
+  for (final t in classification.transactions) {
+    final k = t.kind;
+    if (k == TxnKind.expense ||
+        k == TxnKind.ownerTransfer ||
+        k == TxnKind.savings) {
+      if (!t.isDebit) continue;
+      final decision = categorizer.decide(t, role: role);
+      final id = 'r${t.index}';
+      final picked = categoryOverrides[id];
+      final changed = usable(picked);
+      final categoryId = changed ? picked : decision.categoryId;
+      final selected = selectionOverrides[id] ?? !decision.skipped;
+
+      String? flag;
+      if (selected) {
+        flag = changed ? null : _decisionFlag(decision, categoryId);
+        flag ??= issueByRow[t.sourceRow];
+      }
+
+      final payee = t.counterparty;
+      final skip = decision.skipReason;
+      final row = ReviewRow(
+        id: id,
+        type: ReviewRowType.spending,
+        date: t.date,
+        title: (payee != null && payee.isNotEmpty) ? payee : t.description,
+        subtitle: t.narration,
+        bankText: t.description,
+        amount: t.debit,
+        sourceRow: t.sourceRow,
+        payee: (payee != null && payee.isNotEmpty) ? payee : null,
+        categoryId: categoryId,
+        categoryChanged: changed,
+        selected: selected,
+        skipLabel: skip == null ? null : skipReasonLabel(skip),
+        flagReason: flag,
+        ownerTransfer: decision.ownerTransfer,
+      );
+      rows.add(row);
+      byTxn[t] = row;
+    } else if (k == TxnKind.fee) {
+      // Shown with its transfer, or on its own, below.
+    } else {
+      leftOut.add(LeftOutRow(t, _leftOutReason(t)));
+    }
+  }
+
+  final chargesMapped = rules.typeMap[CategoryType.bankCharges];
+  final chargesOk = usable(chargesMapped);
+  final chargesDefault = chargesOk
+      ? chargesMapped
+      : (usable(rules.fallbackCategoryId) ? rules.fallbackCategoryId : null);
+
+  ReviewRow chargeRow({
+    required String id,
+    required DateTime date,
+    required String title,
+    String? subtitle,
+    String? bankText,
+    required double amount,
+    required int sourceRow,
+    required bool defaultSelected,
+    String? skipLabel,
+    String? issue,
+  }) {
+    final picked = categoryOverrides[id];
+    final changed = usable(picked);
+    final selected = selectionOverrides[id] ?? defaultSelected;
+    String? flag;
+    if (selected) {
+      flag = (changed || chargesOk) ? null : _chargesUnmapped;
+      flag ??= issue;
+    }
+    return ReviewRow(
+      id: id,
+      type: ReviewRowType.bankCharges,
+      date: date,
+      title: title,
+      subtitle: subtitle,
+      bankText: bankText,
+      amount: amount,
+      sourceRow: sourceRow,
+      categoryId: changed ? picked : chargesDefault,
+      categoryChanged: changed,
+      selected: selected,
+      skipLabel: defaultSelected ? null : skipLabel,
+      flagReason: flag,
+    );
+  }
+
+  for (final g in classification.feeGroups) {
+    final fees = [
+      for (final f in g.fees)
+        if (f.kind == TxnKind.fee) f,
+    ];
+    if (fees.isEmpty) continue;
+    coveredFees.addAll(fees);
+    final parentRow = byTxn[g.parent];
+    var kobo = 0;
+    for (final f in fees) {
+      kobo += _kobo(f.debit);
+    }
+    rows.add(chargeRow(
+      id: 'g${g.ref}',
+      date: g.parent.date,
+      title: 'Bank charges',
+      subtitle: 'On ${parentRow?.title ?? g.parent.description}',
+      bankText: fees.map((f) => f.description).join('\n'),
+      amount: _money(kobo),
+      sourceRow: fees.first.sourceRow,
+      defaultSelected: parentRow?.selected ?? role == AccountRole.business,
+      skipLabel: 'Follows the transfer it belongs to',
+    ));
+  }
+
+  for (final t in classification.transactions) {
+    if (t.kind != TxnKind.fee || coveredFees.contains(t)) continue;
+    rows.add(chargeRow(
+      id: 'u${t.index}',
+      date: t.date,
+      title: t.description,
+      subtitle: 'Bank charge not tied to a transfer',
+      amount: t.debit,
+      sourceRow: t.sourceRow,
+      defaultSelected: role == AccountRole.business,
+      skipLabel: 'Personal account',
+      issue: issueByRow[t.sourceRow] ??
+          'This bank charge could not be tied to a transfer.',
+    ));
+  }
+
+  int byDate(DateTime a, int ar, DateTime b, int br) {
+    final c = a.compareTo(b);
+    return c != 0 ? c : ar.compareTo(br);
+  }
+
+  rows.sort((a, b) => byDate(a.date, a.sourceRow, b.date, b.sourceRow));
+  leftOut.sort((a, b) =>
+      byDate(a.date, a.txn.sourceRow, b.date, b.txn.sourceRow));
+
+  return ReviewBuild(rows, leftOut);
+}

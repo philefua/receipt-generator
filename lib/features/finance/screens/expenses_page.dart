@@ -10,9 +10,11 @@ import '../finance_repository.dart';
 import '../models/expense.dart';
 import '../models/expense_category.dart';
 import '../widgets/expense_form.dart';
+import '../../statement_import/screens/import_tab.dart';
 
 /// Manager-only: full expense list with date and category filters, totals,
-/// add, and void. Reached from the Manager Backend (behind the password).
+/// add, and void, plus an Import tab for bank statements. Reached from the
+/// Manager Backend (behind the password).
 class ManagerExpensesPage extends StatefulWidget {
   const ManagerExpensesPage({super.key});
 
@@ -20,15 +22,28 @@ class ManagerExpensesPage extends StatefulWidget {
   State<ManagerExpensesPage> createState() => _ManagerExpensesPageState();
 }
 
-class _ManagerExpensesPageState extends State<ManagerExpensesPage> {
+class _ManagerExpensesPageState extends State<ManagerExpensesPage>
+    with SingleTickerProviderStateMixin {
   final _repo = ExpenseRepository.instance;
   late DateTimeRange _range;
   String? _categoryId;
+  late final TabController _tabs;
 
   @override
   void initState() {
     super.initState();
     _range = _thisMonth();
+    _tabs = TabController(length: 2, vsync: this);
+    // Rebuild when the tab changes so the Add button only shows on the list.
+    _tabs.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    super.dispose();
   }
 
   DateTimeRange _thisMonth() {
@@ -79,20 +94,35 @@ class _ManagerExpensesPageState extends State<ManagerExpensesPage> {
   Widget build(BuildContext context) {
     final box = _repo.box;
     return Scaffold(
-      appBar: AppBar(title: const Text('Expenses')),
-      floatingActionButton: box == null
+      appBar: AppBar(
+        title: const Text('Expenses'),
+        bottom: TabBar(
+          controller: _tabs,
+          tabs: const [
+            Tab(text: 'Expenses'),
+            Tab(text: 'Import'),
+          ],
+        ),
+      ),
+      floatingActionButton: (box == null || _tabs.index != 0)
           ? null
           : FloatingActionButton.extended(
               onPressed: _showAdd,
               icon: const Icon(Icons.add),
               label: const Text('Add expense'),
             ),
-      body: box == null
-          ? const Center(child: Text('Expenses are not available.'))
-          : ValueListenableBuilder<Box<Expense>>(
-              valueListenable: box.listenable(),
-              builder: (context, _, child) => _buildContent(context),
-            ),
+      body: TabBarView(
+        controller: _tabs,
+        children: [
+          box == null
+              ? const Center(child: Text('Expenses are not available.'))
+              : ValueListenableBuilder<Box<Expense>>(
+                  valueListenable: box.listenable(),
+                  builder: (context, _, child) => _buildContent(context),
+                ),
+          const StatementImportTab(),
+        ],
+      ),
     );
   }
 
@@ -227,7 +257,7 @@ class _ManagerExpensesPageState extends State<ManagerExpensesPage> {
         if (e.description.isNotEmpty) e.description,
         if (notInPnl) 'Not in P&L',
         if (e.isVoided) 'Voided',
-      ].join(' · ')),
+      ].join(' \u00B7 ')),
       trailing: Text(fmt(e.amount), style: struck),
       onTap: () => _showDetail(context, e, fmt, dayFmt),
     );
