@@ -129,14 +129,14 @@ void main() {
     });
 
     test('header names match regardless of case and spacing', () {
-      final sheet = const RawSheet('S', [
+      const sheet = RawSheet('S', [
         ['  transaction date ', 'TRANSACTION  DETAIL', 'money in', 'Money Out', 'transaction id'],
       ]);
       expect(detectProfile([sheet], profiles)!.profile.id, 'palmpay_xlsx');
     });
 
     test('an unknown layout is not guessed', () {
-      final sheet = const RawSheet('S', [
+      const sheet = RawSheet('S', [
         ['Date', 'Narration', 'Amount'],
         ['01/01/2026', 'x', 5],
       ]);
@@ -144,7 +144,7 @@ void main() {
     });
 
     test('the second sheet is searched too', () {
-      final other = const RawSheet('Cover', [
+      const other = RawSheet('Cover', [
         ['Nothing here'],
       ]);
       final m = detectProfile([other, palmSheet()], profiles)!;
@@ -277,7 +277,7 @@ void main() {
 
     test('a newest-first statement still passes the balance check', () {
       final profile = profileFile('providus_xlsx');
-      final sheet = RawSheet('S', [
+      const sheet = RawSheet('S', [
         ['TXN DATE', 'VAL DATE', 'REMARKS', 'DEBIT', 'CREDIT', 'BALANCE'],
         ['05-08-2026', 'x', 'C', 30, '', 70],
         ['04-08-2026', 'x', 'B', 20, '', 100],
@@ -307,7 +307,7 @@ void main() {
     });
 
     test('a header with no rows under it', () {
-      final sheet = const RawSheet('S', [
+      const sheet = RawSheet('S', [
         ['Transaction Date', 'Transaction Detail', 'Money In', 'Money Out', 'Transaction ID'],
       ]);
       final m = detectProfile([sheet], [profileFile('palmpay_xlsx')])!;
@@ -318,7 +318,7 @@ void main() {
 
     test('a profile column missing from the header is a read error', () {
       final profile = profileFile('providus_xlsx');
-      final sheet = const RawSheet('S', [
+      const sheet = RawSheet('S', [
         ['TXN DATE', 'VAL DATE', 'REMARKS', 'DEBIT', 'CREDIT'],
       ]);
       expect(() => parseStatement(ProfileMatch(profile, sheet, 0)),
