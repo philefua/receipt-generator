@@ -38,6 +38,10 @@ class FinanceBoxes {
   /// New expenses. The old `expenses_box` (typeId 5) is a different box and is never read here.
   static const String expensesBox = 'finance_expenses_box';
 
+  /// Statement import rules (payee rules, category mapping, account roles, owner
+  /// names). One JSON text document, so it needs no Hive adapter or typeId.
+  static const String importRulesBox = 'import_rules_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -49,6 +53,7 @@ class FinanceBoxes {
     loansBox,
     loanTransactionsBox,
     expensesBox,
+    importRulesBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -89,6 +94,7 @@ class FinanceBoxes {
     await _open<Loan>(loansBox);
     await _open<LoanTransaction>(loanTransactionsBox);
     await _open<Expense>(expensesBox);
+    await _open<dynamic>(importRulesBox);
     try {
       await FinanceRepository.instance.initialize();
     } catch (e) {
