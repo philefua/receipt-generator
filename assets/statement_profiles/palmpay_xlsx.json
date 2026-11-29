@@ -1,0 +1,22 @@
+{
+  "id": "palmpay_xlsx",
+  "schemaVersion": 1,
+  "detect": { "headers": ["Transaction Date", "Transaction Detail", "Money In", "Money Out", "Transaction ID"] },
+  "headerRow": "scan",
+  "dateFormat": "MM/dd/yyyy hh:mm:ss a",
+  "columns": {
+    "date": "Transaction Date",
+    "description": "Transaction Detail",
+    "credit": "Money In",
+    "debit": "Money Out",
+    "id": "Transaction ID"
+  },
+  "amountSign": "debitNegative",
+  "hasBalance": false,
+  "feeLink": {
+    "strategy": "adjacency",
+    "maxSeconds": 60,
+    "feeLabels": ["Stamp Duty", "Electronic Money Transfer Levy"]
+  },
+  "counterparty": { "prefix": "Send to " }
+}

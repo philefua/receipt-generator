@@ -66,6 +66,9 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
+  assets:
+    - assets/statement_profiles/
+
 flutter_launcher_icons:
   android: "launcher_icon"
   ios: false

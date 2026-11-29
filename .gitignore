@@ -46,3 +46,5 @@ app.*.map.json
 
 # Keystore and other sensitive credentials — never commit these
 /secrets/
+# Real bank statements used for local-only import tests (never commit)
+test/private_fixtures/
