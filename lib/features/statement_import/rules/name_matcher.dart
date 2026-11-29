@@ -1,8 +1,8 @@
-/// Matching people's names the way bank statements write them: any order,
-/// any case, punctuation or none, spaced-out letters, truncated endings.
-///
-/// The same person appears as "AIJENOMWEHI PHIL EFUA" and
-/// "PHIL EFUA AIJENOMWEHI"; a company appears as "P R I N T I V E R S E LIMI".
+// Matching people's names the way bank statements write them: any order,
+// any case, punctuation or none, spaced-out letters, truncated endings.
+//
+// The same person appears as "AIJENOMWEHI PHIL EFUA" and
+// "PHIL EFUA AIJENOMWEHI"; a company appears as "P R I N T I V E R S E LIMI".
 
 /// Upper-case words of [raw]. Letters and digits only. A run of three or more
 /// single characters is one spaced-out word ("P R I N T" becomes "PRINT");
