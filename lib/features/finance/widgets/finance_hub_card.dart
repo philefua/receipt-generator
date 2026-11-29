@@ -16,6 +16,7 @@ import '../screens/reports_page.dart';
 import '../screens/settle_balances_page.dart';
 import '../settlement_repository.dart';
 import '../screens/unmatched_balance_payments_page.dart';
+import '../../statement_import/screens/import_settings_page.dart';
 
 /// The single entry card shown inside the Manager Backend (behind the manager
 /// password). Later phases add Reports, Assets and Loans here.
@@ -59,6 +60,21 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
                 },
                 icon: const Icon(Icons.receipt_long_outlined),
                 label: const Text('Expenses'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () {
+                  try {
+                    Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => const ImportSettingsPage()));
+                  } catch (_) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content:
+                            Text('Could not open Statement import settings.')));
+                  }
+                },
+                icon: const Icon(Icons.tune_outlined),
+                label: const Text('Statement import settings'),
               ),
               const SizedBox(height: 8),
             ],
