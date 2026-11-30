@@ -125,6 +125,15 @@ class ReviewSummary {
   /// Lines an earlier import already posted.
   final int alreadyPostedRows;
 
+  /// Ticked lines that cannot be posted as they are: an earlier import
+  /// already posted them, or they have no category at all.
+  final int blockingRows;
+
+  /// Ticked lines flagged only because the importer was unsure of the
+  /// category. They carry a suggested category (Miscellaneous when nothing
+  /// matched) and may be posted.
+  final int softFlaggedRows;
+
   const ReviewSummary({
     required this.totalRows,
     required this.selectedRows,
@@ -133,6 +142,8 @@ class ReviewSummary {
     required this.leftOutRows,
     required this.selectedTotal,
     this.alreadyPostedRows = 0,
+    this.blockingRows = 0,
+    this.softFlaggedRows = 0,
   });
 }
 
@@ -140,11 +151,19 @@ ReviewSummary summarizeReview(ReviewBuild build) {
   var selected = 0;
   var flagged = 0;
   var posted = 0;
+  var blocking = 0;
+  var soft = 0;
   var kobo = 0;
   for (final r in build.rows) {
     if (r.selected) {
       selected++;
       kobo += _kobo(r.amount);
+      final noCategory = r.categoryId == null || r.categoryId!.isEmpty;
+      if (r.alreadyPosted || noCategory) {
+        blocking++;
+      } else if (r.flagged) {
+        soft++;
+      }
     }
     if (r.flagged) flagged++;
     if (r.alreadyPosted) posted++;
@@ -157,6 +176,8 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     leftOutRows: build.leftOut.length,
     selectedTotal: _money(kobo),
     alreadyPostedRows: posted,
+    blockingRows: blocking,
+    softFlaggedRows: soft,
   );
 }
 

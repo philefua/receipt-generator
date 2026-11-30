@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../finance/expense_repository.dart';
 import 'bank_profile.dart';
+import 'import_batch.dart';
 import 'import_ledger.dart';
 import 'import_review.dart';
 import 'import_rules_store.dart';
@@ -40,9 +41,44 @@ class PostResult {
   bool get ok => error == null;
 }
 
+/// What [ImportReviewController.undoBatch] did.
+class UndoResult {
+  /// A message for the user, or null when the import was undone.
+  final String? error;
+
+  /// How many expenses were voided now (ones already voided are not counted).
+  final int count;
+
+  const UndoResult.failed(String message)
+      : error = message,
+        count = 0;
+
+  const UndoResult.undone(this.count) : error = null;
+
+  bool get ok => error == null;
+}
+
 Future<ExpenseBatchResult> _saveToExpenses(
         List<ExpenseDraft> drafts, String paidFrom) =>
     ExpenseRepository.instance.addExpensesBatch(drafts, paidFrom: paidFrom);
+
+/// Voids each expense that is still live. Returns how many it voided now.
+Future<int> _voidInExpenses(List<String> ids, String reason) async {
+  final repo = ExpenseRepository.instance;
+  final box = repo.box;
+  if (box == null) {
+    throw StateError('Expenses are not available on this device.');
+  }
+  var voided = 0;
+  for (final id in ids) {
+    final e = box.get(id);
+    if (e == null || e.isVoided) continue;
+    final error = await repo.voidExpense(e, reason);
+    if (error != null) throw StateError(error);
+    voided++;
+  }
+  return voided;
+}
 
 /// Holds one statement being reviewed on the Import tab.
 ///
@@ -60,11 +96,13 @@ class ImportReviewController extends ChangeNotifier {
     Future<ExpenseBatchResult> Function(
             List<ExpenseDraft> drafts, String paidFrom)?
         saveExpenses,
+    Future<int> Function(List<String> ids, String reason)? voidExpenses,
   })  : _store = store ?? ImportRulesStore(),
         _usableCategoryIds = usableCategoryIds ?? (() => null),
         _loadProfiles = loadProfiles ?? (() => ProfileLoader.loadBuiltIn()),
         _ledger = ledger ?? ImportLedger(),
-        _saveExpenses = saveExpenses ?? _saveToExpenses {
+        _saveExpenses = saveExpenses ?? _saveToExpenses,
+        _voidExpenses = voidExpenses ?? _voidInExpenses {
     rules = _store.load();
     rulesProblem = _store.loadProblem;
   }
@@ -75,6 +113,7 @@ class ImportReviewController extends ChangeNotifier {
   final ImportLedger _ledger;
   final Future<ExpenseBatchResult> Function(
       List<ExpenseDraft> drafts, String paidFrom) _saveExpenses;
+  final Future<int> Function(List<String> ids, String reason) _voidExpenses;
 
   ImportRules rules = const ImportRules();
 
@@ -119,9 +158,11 @@ class ImportReviewController extends ChangeNotifier {
     if (_parsed == null) return 'Open a statement first.';
     final s = summary;
     if (s.selectedRows == 0) return 'Tick the rows you want to post.';
-    if (s.flaggedRows > 0) {
-      final n = s.flaggedRows;
-      return 'Fix or untick the $n flagged ${n == 1 ? 'row' : 'rows'} first.';
+    if (s.blockingRows > 0) {
+      final n = s.blockingRows;
+      return 'Untick or fix the $n ticked ${n == 1 ? 'row' : 'rows'} that '
+          '${n == 1 ? 'is' : 'are'} already posted or ${n == 1 ? 'has' : 'have'} '
+          'no category.';
     }
     return null;
   }
@@ -133,6 +174,9 @@ class ImportReviewController extends ChangeNotifier {
     final key = _accountKey;
     return key == null ? null : _ledger.lastPaidFrom(key);
   }
+
+  /// Earlier posted imports, newest first, for the Undo list.
+  List<ImportBatch> get batches => _ledger.batches();
 
   /// The lines the list shows: all of them, or only the flagged ones.
   List<ReviewRow> get visibleRows => _flaggedOnly
@@ -384,8 +428,9 @@ class ImportReviewController extends ChangeNotifier {
   /// Posts every ticked line as a manager expense, all or none, paid from
   /// [paidFrom]. On success the statement is closed and the posted rows are
   /// remembered, so opening the same statement again finds them unticked as
-  /// "Already posted". Lines that are flagged block posting: fix or untick
-  /// them first.
+  /// "Already posted". Ticked lines that are already posted, or that have no
+  /// category at all, block posting. Lines flagged only because the category
+  /// is a guess (Miscellaneous when nothing matched) may be posted.
   Future<PostResult> post({required String paidFrom}) async {
     if (_posting) return const PostResult.failed('Posting is already under way.');
     final blocker = postBlocker;
@@ -445,7 +490,17 @@ class ImportReviewController extends ChangeNotifier {
           if (txn != null) entries.add(MapEntry(txn, saved.ids[i]));
         }
       }
-      final historySaved = await _ledger.record(key, entries);
+      var historySaved = await _ledger.record(key, entries);
+      final postedAt = DateTime.now();
+      final batchSaved = await _ledger.recordBatch(ImportBatch(
+        id: 'b_${postedAt.microsecondsSinceEpoch}',
+        postedAt: postedAt,
+        fileName: _fileName ?? 'Statement',
+        accountKey: key,
+        expenseIds: saved.ids,
+        total: kobo / 100.0,
+      ));
+      historySaved = historySaved && batchSaved;
       await _ledger.rememberPaidFrom(key, paidFrom);
 
       final result = PostResult.posted(
@@ -459,5 +514,34 @@ class ImportReviewController extends ChangeNotifier {
       _posting = false;
       _notify();
     }
+  }
+
+  /// Undoes one posted import: every expense it saved is voided (the ones
+  /// already voided are skipped), which also frees its statement rows to be
+  /// imported again. Nothing is deleted.
+  Future<UndoResult> undoBatch(String batchId) async {
+    ImportBatch? batch;
+    for (final b in _ledger.batches()) {
+      if (b.id == batchId) batch = b;
+    }
+    if (batch == null) {
+      return const UndoResult.failed('That import could not be found.');
+    }
+    if (batch.undone) {
+      return const UndoResult.failed('That import was already undone.');
+    }
+
+    final int voided;
+    try {
+      voided = await _voidExpenses(
+          batch.expenseIds, 'Statement import undone: ${batch.fileName}');
+    } catch (_) {
+      _notify();
+      return const UndoResult.failed(
+          'Some expenses could not be voided. Tap Undo again to finish.');
+    }
+    await _ledger.markBatchUndone(batch.id, DateTime.now());
+    _notify();
+    return UndoResult.undone(voided);
   }
 }

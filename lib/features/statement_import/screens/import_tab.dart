@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../../state/app_state_controller.dart';
 import '../../finance/finance_repository.dart';
 import '../../finance/models/expense_category.dart';
+import '../import_batch.dart';
 import '../import_review.dart';
 import '../import_review_controller.dart';
 import '../raw_sheet.dart';
@@ -22,9 +23,11 @@ import 'import_settings_page.dart';
 ///
 /// Pick a bank statement, check what the app made of it, fix categories and
 /// ticks, then post the ticked lines as expenses. Nothing is saved as an
-/// expense until Post is confirmed, and Post stays off while any ticked line
-/// is still flagged. Before that, only the importer's own rules (account
-/// role, saved payees, "my names") are saved on the device.
+/// expense until Post is confirmed. Post stays off while a ticked line is
+/// already posted or has no category; lines flagged only because the category
+/// is a guess may be posted. A posted import can be undone from the start
+/// screen. Before posting, only the importer's own rules (account role, saved
+/// payees, "my names") are saved on the device.
 class StatementImportTab extends StatefulWidget {
   const StatementImportTab({super.key});
 
@@ -410,8 +413,95 @@ class _StatementImportTabState extends State<StatementImportTab>
   }
 
   // ---------------------------------------------------------------------
-  // Posting
+  // Posting and undo
   // ---------------------------------------------------------------------
+
+  Future<void> _undo(ImportBatch b, String Function(double) fmt) async {
+    final n = b.expenseIds.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Undo this import?'),
+        content: Text(
+          'This voids the $n ${n == 1 ? 'expense' : 'expenses'} '
+          '(${fmt(b.total)}) posted from ${b.fileName}. They stay in the '
+          'Expenses list, struck through, and the statement rows can be '
+          'imported again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Undo import'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    setState(() => _busy = true);
+    final r = await _c.undoBatch(b.id);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (!r.ok) {
+      _snack(r.error ?? 'The import could not be undone.', error: true);
+      return;
+    }
+    final rest = n - r.count;
+    _snack('Undone: ${r.count} ${r.count == 1 ? 'expense' : 'expenses'} voided'
+        '${rest > 0 ? ' ($rest were already voided)' : ''}.');
+  }
+
+  List<Widget> _batchCards(BuildContext context) {
+    final batches = _c.batches.take(10).toList();
+    if (batches.isEmpty) return const [];
+    final theme = Theme.of(context);
+    final fmt = _formatter(context);
+    final when = DateFormat('d MMM yyyy, h:mm a');
+    return [
+      const SizedBox(height: 12),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Earlier imports', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                'Undo voids every expense an import posted. Nothing is '
+                'deleted.',
+                style: theme.textTheme.bodySmall,
+              ),
+              for (final b in batches)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(b.fileName,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(
+                    '${when.format(b.postedAt)} \u00B7 '
+                    '${b.expenseIds.length} '
+                    '${b.expenseIds.length == 1 ? 'expense' : 'expenses'} '
+                    '\u00B7 ${fmt(b.total)}'
+                    '${b.undone ? ' \u00B7 Undone' : ''}',
+                  ),
+                  trailing: b.undone
+                      ? null
+                      : TextButton(
+                          onPressed: _busy ? null : () => _undo(b, fmt),
+                          child: const Text('Undo'),
+                        ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ];
+  }
 
   Future<void> _post(String Function(double) fmt) async {
     final repo = FinanceRepository.instance;
@@ -444,6 +534,17 @@ class _StatementImportTabState extends State<StatementImportTab>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('${fmt(s.selectedTotal)} will be saved as expenses.'),
+                if (s.softFlaggedRows > 0) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    '${s.softFlaggedRows} flagged '
+                    '${s.softFlaggedRows == 1 ? 'row has' : 'rows have'} no '
+                    'sure category and will be posted under the category '
+                    'shown (Miscellaneous where nothing matched). Cancel and '
+                    'use Flagged only to check them first.',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Text('Paid from', style: Theme.of(ctx).textTheme.labelLarge),
                 const SizedBox(height: 4),
@@ -498,7 +599,8 @@ class _StatementImportTabState extends State<StatementImportTab>
     }
     final noun = result.count == 1 ? 'expense' : 'expenses';
     final done = 'Posted ${result.count} $noun (${fmt(result.total)}). '
-        'They are on the Expenses tab.';
+        'They are on the Expenses tab. You can undo this import from the '
+        'start screen.';
     _snack(
       result.historySaved
           ? done
@@ -549,7 +651,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                   'Choose the Excel (.xlsx) or CSV file from your bank. '
                   'The app reads every row, suggests a category for each '
                   'one and lets you check it first. Nothing is saved as an '
-                  'expense yet.',
+                  'expense until you confirm.',
                   style: theme.textTheme.bodyMedium,
                 ),
                 const SizedBox(height: 16),
@@ -582,6 +684,7 @@ class _StatementImportTabState extends State<StatementImportTab>
             ),
           ),
         ),
+        ..._batchCards(context),
         if (_error != null) ...[
           const SizedBox(height: 12),
           Card(
@@ -1037,7 +1140,11 @@ class _StatementImportTabState extends State<StatementImportTab>
                     ),
                     Text(
                       _c.postBlocker ??
-                          'Ready to post. Nothing is saved until you tap Post.',
+                          (s.softFlaggedRows > 0
+                              ? 'Ready to post. ${s.softFlaggedRows} flagged '
+                                  '${s.softFlaggedRows == 1 ? 'row uses' : 'rows use'} '
+                                  'a suggested category.'
+                              : 'Ready to post. Nothing is saved until you tap Post.'),
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
