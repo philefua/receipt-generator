@@ -100,6 +100,7 @@ class BackupService {
     'loan_transactions_box': 'Loan repayments',
     'finance_expenses_box': 'Expenses',
     'import_rules_box': 'Statement import rules',
+    'import_ledger_box': 'Statement import history',
   };
 
   static String labelFor(String name) => _labels[name] ?? name;

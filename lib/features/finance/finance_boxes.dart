@@ -42,6 +42,11 @@ class FinanceBoxes {
   /// names). One JSON text document, so it needs no Hive adapter or typeId.
   static const String importRulesBox = 'import_rules_box';
 
+  /// Which statement rows were already posted as expenses (fingerprint to
+  /// expense id), so a statement is never posted twice. Plain values, no
+  /// adapter or typeId.
+  static const String importLedgerBox = 'import_ledger_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -54,6 +59,7 @@ class FinanceBoxes {
     loanTransactionsBox,
     expensesBox,
     importRulesBox,
+    importLedgerBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -95,6 +101,7 @@ class FinanceBoxes {
     await _open<LoanTransaction>(loanTransactionsBox);
     await _open<Expense>(expensesBox);
     await _open<dynamic>(importRulesBox);
+    await _open<dynamic>(importLedgerBox);
     try {
       await FinanceRepository.instance.initialize();
     } catch (e) {
