@@ -6,6 +6,7 @@ import 'package:hive/hive.dart';
 
 import '../finance/expense_repository.dart';
 import '../finance/finance_boxes.dart';
+import 'import_batch.dart';
 import 'models/parsed_txn.dart';
 
 String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
@@ -115,6 +116,52 @@ class ImportLedger {
     if (data.isEmpty) return true;
     try {
       await box.putAll(data);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Every import that was posted, newest first. Damaged records are skipped.
+  List<ImportBatch> batches() {
+    final box = _box;
+    if (box == null) return const [];
+    final list = <ImportBatch>[];
+    try {
+      for (final key in box.keys) {
+        if (key is! String || !key.startsWith(importBatchKeyPrefix)) continue;
+        final b = ImportBatch.tryParse(box.get(key));
+        if (b != null) list.add(b);
+      }
+    } catch (_) {
+      return const [];
+    }
+    list.sort((a, b) => b.postedAt.compareTo(a.postedAt));
+    return list;
+  }
+
+  /// Keeps a record of a posted import so it can be undone later. Returns
+  /// false when this could not be saved on this device.
+  Future<bool> recordBatch(ImportBatch batch) async {
+    final box = _box;
+    if (box == null) return false;
+    try {
+      await box.put(batch.storageKey, batch.toJsonString());
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Marks an import as undone. Returns false when that could not be saved.
+  Future<bool> markBatchUndone(String batchId, DateTime at) async {
+    final box = _box;
+    if (box == null) return false;
+    try {
+      final key = '$importBatchKeyPrefix$batchId';
+      final b = ImportBatch.tryParse(box.get(key));
+      if (b == null) return false;
+      await box.put(key, b.markUndone(at).toJsonString());
       return true;
     } catch (_) {
       return false;

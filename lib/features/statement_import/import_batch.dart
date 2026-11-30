@@ -1,0 +1,85 @@
+import 'dart:convert';
+
+/// Key prefix of a batch record in the import history box.
+const String importBatchKeyPrefix = 'batch:';
+
+/// One statement import that was posted, kept so the whole import can be
+/// undone later. Plain data: no storage and no Flutter in here.
+class ImportBatch {
+  final String id;
+  final DateTime postedAt;
+  final String fileName;
+  final String accountKey;
+
+  /// Ids of the expenses this import saved.
+  final List<String> expenseIds;
+  final double total;
+
+  /// Set once the import was undone (its expenses voided).
+  final DateTime? undoneAt;
+
+  const ImportBatch({
+    required this.id,
+    required this.postedAt,
+    required this.fileName,
+    required this.accountKey,
+    required this.expenseIds,
+    required this.total,
+    this.undoneAt,
+  });
+
+  bool get undone => undoneAt != null;
+
+  String get storageKey => '$importBatchKeyPrefix$id';
+
+  ImportBatch markUndone(DateTime at) => ImportBatch(
+        id: id,
+        postedAt: postedAt,
+        fileName: fileName,
+        accountKey: accountKey,
+        expenseIds: expenseIds,
+        total: total,
+        undoneAt: at,
+      );
+
+  String toJsonString() => jsonEncode({
+        'id': id,
+        'postedAt': postedAt.toIso8601String(),
+        'fileName': fileName,
+        'accountKey': accountKey,
+        'expenseIds': expenseIds,
+        'total': total,
+        if (undoneAt != null) 'undoneAt': undoneAt!.toIso8601String(),
+      });
+
+  /// Reads a stored batch. Returns null for anything that is not one, so a
+  /// damaged record is skipped instead of stopping the screen.
+  static ImportBatch? tryParse(Object? stored) {
+    if (stored is! String) return null;
+    try {
+      final j = jsonDecode(stored);
+      if (j is! Map) return null;
+      final id = j['id'];
+      final at = DateTime.tryParse('${j['postedAt']}');
+      final ids = j['expenseIds'];
+      final total = j['total'];
+      if (id is! String || id.isEmpty || at == null) return null;
+      if (ids is! List || total is! num) return null;
+      final undone = j['undoneAt'];
+      return ImportBatch(
+        id: id,
+        postedAt: at,
+        fileName: j['fileName'] is String ? j['fileName'] as String : 'Statement',
+        accountKey: j['accountKey'] is String ? j['accountKey'] as String : '',
+        expenseIds: [
+          for (final e in ids)
+            if (e is String) e,
+        ],
+        total: total.toDouble(),
+        undoneAt: undone is String ? DateTime.tryParse(undone) : null,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
