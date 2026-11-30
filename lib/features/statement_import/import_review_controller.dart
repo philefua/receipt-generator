@@ -1,10 +1,11 @@
-import 'dart:typed_data';
-
 import 'package:flutter/foundation.dart';
 
+import '../finance/expense_repository.dart';
 import 'bank_profile.dart';
+import 'import_ledger.dart';
 import 'import_review.dart';
 import 'import_rules_store.dart';
+import 'models/parsed_txn.dart';
 import 'profile_loader.dart';
 import 'rules/import_rules.dart';
 import 'rules/name_matcher.dart';
@@ -13,19 +14,57 @@ import 'statement_loader.dart';
 import 'statement_parser.dart';
 import 'statement_validator.dart';
 
+/// What [ImportReviewController.post] did.
+class PostResult {
+  /// A message for the user, or null when the rows were posted.
+  final String? error;
+  final int count;
+  final double total;
+
+  /// False when the posted rows could not be remembered on this device, so
+  /// importing the same statement again would not spot them as duplicates.
+  final bool historySaved;
+
+  const PostResult.failed(String message)
+      : error = message,
+        count = 0,
+        total = 0,
+        historySaved = true;
+
+  const PostResult.posted({
+    required this.count,
+    required this.total,
+    required this.historySaved,
+  }) : error = null;
+
+  bool get ok => error == null;
+}
+
+Future<ExpenseBatchResult> _saveToExpenses(
+        List<ExpenseDraft> drafts, String paidFrom) =>
+    ExpenseRepository.instance.addExpensesBatch(drafts, paidFrom: paidFrom);
+
 /// Holds one statement being reviewed on the Import tab.
 ///
-/// Nothing here writes an expense. The only thing saved is the importer's own
-/// rules (account role, payee rules, "my names"), through [ImportRulesStore].
-/// Ticks and one-off category changes live in memory until posting arrives.
+/// Reviewing writes nothing but the importer's own rules (account role, payee
+/// rules, "my names"), through [ImportRulesStore]. Ticks and one-off category
+/// changes live in memory. Only [post] saves expenses: it saves the ticked
+/// lines as manager expenses in one all-or-none step, then records them in
+/// the [ImportLedger] so the same rows are not posted again.
 class ImportReviewController extends ChangeNotifier {
   ImportReviewController({
     ImportRulesStore? store,
     Set<String>? Function()? usableCategoryIds,
     Future<List<BankProfile>> Function()? loadProfiles,
+    ImportLedger? ledger,
+    Future<ExpenseBatchResult> Function(
+            List<ExpenseDraft> drafts, String paidFrom)?
+        saveExpenses,
   })  : _store = store ?? ImportRulesStore(),
         _usableCategoryIds = usableCategoryIds ?? (() => null),
-        _loadProfiles = loadProfiles ?? (() => ProfileLoader.loadBuiltIn()) {
+        _loadProfiles = loadProfiles ?? (() => ProfileLoader.loadBuiltIn()),
+        _ledger = ledger ?? ImportLedger(),
+        _saveExpenses = saveExpenses ?? _saveToExpenses {
     rules = _store.load();
     rulesProblem = _store.loadProblem;
   }
@@ -33,6 +72,9 @@ class ImportReviewController extends ChangeNotifier {
   final ImportRulesStore _store;
   final Set<String>? Function() _usableCategoryIds;
   final Future<List<BankProfile>> Function() _loadProfiles;
+  final ImportLedger _ledger;
+  final Future<ExpenseBatchResult> Function(
+      List<ExpenseDraft> drafts, String paidFrom) _saveExpenses;
 
   ImportRules rules = const ImportRules();
 
@@ -50,9 +92,13 @@ class ImportReviewController extends ChangeNotifier {
   final Map<String, String> _categoryOverrides = {};
   final Map<String, bool> _selectionOverrides = {};
 
+  /// [ParsedTxn.index] of the statement rows an earlier import posted.
+  Set<int> _alreadyPosted = const {};
+
   bool _flaggedOnly = false;
   bool _showLeftOut = false;
   bool _disposed = false;
+  bool _posting = false;
 
   bool get hasStatement => _parsed != null;
   ParseResult? get parsed => _parsed;
@@ -64,8 +110,29 @@ class ImportReviewController extends ChangeNotifier {
   ReviewBuild get review => _review;
   bool get flaggedOnly => _flaggedOnly;
   bool get showLeftOut => _showLeftOut;
+  bool get posting => _posting;
 
   ReviewSummary get summary => summarizeReview(_review);
+
+  /// Why posting is not possible right now, or null when it is.
+  String? get postBlocker {
+    if (_parsed == null) return 'Open a statement first.';
+    final s = summary;
+    if (s.selectedRows == 0) return 'Tick the rows you want to post.';
+    if (s.flaggedRows > 0) {
+      final n = s.flaggedRows;
+      return 'Fix or untick the $n flagged ${n == 1 ? 'row' : 'rows'} first.';
+    }
+    return null;
+  }
+
+  bool get canPost => !_posting && postBlocker == null;
+
+  /// The "paid from" choice last used for this account, if any.
+  String? get rememberedPaidFrom {
+    final key = _accountKey;
+    return key == null ? null : _ledger.lastPaidFrom(key);
+  }
 
   /// The lines the list shows: all of them, or only the flagged ones.
   List<ReviewRow> get visibleRows => _flaggedOnly
@@ -123,6 +190,13 @@ class ImportReviewController extends ChangeNotifier {
     _accountKey = accountKey;
     _role = role;
     _validation = validateStatement(parsed);
+    _alreadyPosted = _ledger.postedIndexes(
+      accountKey,
+      [
+        for (final t in parsed.transactions)
+          if (t.isDebit) t,
+      ],
+    );
     _categoryOverrides.clear();
     _selectionOverrides.clear();
     _flaggedOnly = false;
@@ -143,6 +217,7 @@ class ImportReviewController extends ChangeNotifier {
     _fileName = null;
     _accountKey = null;
     _review = const ReviewBuild([], []);
+    _alreadyPosted = const {};
     _categoryOverrides.clear();
     _selectionOverrides.clear();
     _flaggedOnly = false;
@@ -198,6 +273,7 @@ class ImportReviewController extends ChangeNotifier {
       usableCategoryIds: _usableCategoryIds(),
       categoryOverrides: _categoryOverrides,
       selectionOverrides: _selectionOverrides,
+      alreadyPosted: _alreadyPosted,
     );
     _notify();
   }
@@ -299,5 +375,89 @@ class ImportReviewController extends ChangeNotifier {
     final ok = await _saveRules(rules.copyWith(myNames: [...rules.myNames, name]));
     _recompute();
     return ok;
+  }
+
+  // ---------------------------------------------------------------------
+  // Posting
+  // ---------------------------------------------------------------------
+
+  /// Posts every ticked line as a manager expense, all or none, paid from
+  /// [paidFrom]. On success the statement is closed and the posted rows are
+  /// remembered, so opening the same statement again finds them unticked as
+  /// "Already posted". Lines that are flagged block posting: fix or untick
+  /// them first.
+  Future<PostResult> post({required String paidFrom}) async {
+    if (_posting) return const PostResult.failed('Posting is already under way.');
+    final blocker = postBlocker;
+    if (blocker != null) return PostResult.failed(blocker);
+    final parsed = _parsed;
+    final key = _accountKey;
+    if (parsed == null || key == null) {
+      return const PostResult.failed('Open a statement first.');
+    }
+
+    _posting = true;
+    _notify();
+    try {
+      final rows = [
+        for (final r in _review.rows)
+          if (r.selected) r,
+      ];
+      final drafts = <ExpenseDraft>[];
+      for (final r in rows) {
+        final category = r.categoryId;
+        if (category == null || category.isEmpty) {
+          return PostResult.failed('${r.title} has no category.');
+        }
+        drafts.add(ExpenseDraft(
+          date: r.date,
+          categoryId: category,
+          amount: r.amount,
+          vendor: r.payee,
+          description: expenseDescriptionFor(r),
+        ));
+      }
+
+      final ExpenseBatchResult saved;
+      try {
+        saved = await _saveExpenses(drafts, paidFrom);
+      } catch (_) {
+        return const PostResult.failed(
+            'Nothing was posted. The expenses could not be saved on this device.');
+      }
+      if (!saved.ok) {
+        return PostResult.failed(saved.error ?? 'The expenses could not be saved.');
+      }
+      if (saved.ids.length != rows.length) {
+        return const PostResult.failed(
+            'The expenses could not be saved. Check the Expenses tab before trying again.');
+      }
+
+      final byIndex = <int, ParsedTxn>{
+        for (final t in parsed.transactions) t.index: t,
+      };
+      final entries = <MapEntry<ParsedTxn, String>>[];
+      var kobo = 0;
+      for (var i = 0; i < rows.length; i++) {
+        kobo += (rows[i].amount * 100).round();
+        for (final index in rows[i].txnIndexes) {
+          final txn = byIndex[index];
+          if (txn != null) entries.add(MapEntry(txn, saved.ids[i]));
+        }
+      }
+      final historySaved = await _ledger.record(key, entries);
+      await _ledger.rememberPaidFrom(key, paidFrom);
+
+      final result = PostResult.posted(
+        count: rows.length,
+        total: kobo / 100.0,
+        historySaved: historySaved,
+      );
+      close();
+      return result;
+    } finally {
+      _posting = false;
+      _notify();
+    }
   }
 }

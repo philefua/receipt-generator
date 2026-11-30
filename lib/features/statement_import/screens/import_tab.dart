@@ -21,9 +21,10 @@ import 'import_settings_page.dart';
 /// The Import tab of the Manager Expenses page.
 ///
 /// Pick a bank statement, check what the app made of it, fix categories and
-/// ticks. Nothing is saved as an expense from here yet: posting is the next
-/// step. Only the importer's own rules (account role, saved payees, "my
-/// names") are saved on the device.
+/// ticks, then post the ticked lines as expenses. Nothing is saved as an
+/// expense until Post is confirmed, and Post stays off while any ticked line
+/// is still flagged. Before that, only the importer's own rules (account
+/// role, saved payees, "my names") are saved on the device.
 class StatementImportTab extends StatefulWidget {
   const StatementImportTab({super.key});
 
@@ -405,6 +406,105 @@ class _StatementImportTabState extends State<StatementImportTab>
           ),
         );
       },
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Posting
+  // ---------------------------------------------------------------------
+
+  Future<void> _post(String Function(double) fmt) async {
+    final repo = FinanceRepository.instance;
+    final options =
+        repo.isReady ? repo.settings.paidFromOptions : const <String>[];
+    if (options.isEmpty) {
+      _snack('No "paid from" choices are set up on this device.', error: true);
+      return;
+    }
+
+    final s = _c.summary;
+    final failedChecks = _c.validation?.hasErrors ?? false;
+    final remembered = _c.rememberedPaidFrom;
+    var selected = (remembered != null && options.contains(remembered))
+        ? remembered
+        : options.firstWhere(
+            (o) => o.toLowerCase().contains('bank'),
+            orElse: () => options.first,
+          );
+
+    final paidFrom = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text(
+              'Post ${s.selectedRows} ${s.selectedRows == 1 ? 'expense' : 'expenses'}?'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${fmt(s.selectedTotal)} will be saved as expenses.'),
+                const SizedBox(height: 12),
+                Text('Paid from', style: Theme.of(ctx).textTheme.labelLarge),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final o in options)
+                      ChoiceChip(
+                        label: Text(o),
+                        selected: o == selected,
+                        onSelected: (_) => setLocal(() => selected = o),
+                      ),
+                  ],
+                ),
+                if (failedChecks) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    'The statement checks failed, so some rows may be wrong. '
+                    'Look at them before you post.',
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                const Text(
+                    'A posted expense cannot be edited. A mistake is fixed by voiding it.'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(selected),
+              child: Text(failedChecks ? 'Post anyway' : 'Post'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (paidFrom == null || !mounted) return;
+
+    final result = await _c.post(paidFrom: paidFrom);
+    if (!mounted) return;
+    if (!result.ok) {
+      _snack(result.error ?? 'The expenses could not be posted.', error: true);
+      return;
+    }
+    final noun = result.count == 1 ? 'expense' : 'expenses';
+    final done = 'Posted ${result.count} $noun (${fmt(result.total)}). '
+        'They are on the Expenses tab.';
+    _snack(
+      result.historySaved
+          ? done
+          : '$done This import could not be remembered on this device, so '
+              'importing the same statement again would post duplicates.',
+      error: !result.historySaved,
     );
   }
 
@@ -931,20 +1031,28 @@ class _StatementImportTabState extends State<StatementImportTab>
                     Text(
                       'Unticked ${s.skippedRows} \u00B7 Flagged ${s.flaggedRows}'
                       ' \u00B7 Left out ${s.leftOutRows}'
+                      '${s.alreadyPostedRows == 0 ? '' : ' \u00B7 Already posted ${s.alreadyPostedRows}'}'
                       '${check.isEmpty ? '' : ' \u00B7 $check'}',
                       style: theme.textTheme.bodySmall,
                     ),
                     Text(
-                      'Posting is not switched on yet. Nothing has been saved.',
+                      _c.postBlocker ??
+                          'Ready to post. Nothing is saved until you tap Post.',
                       style: theme.textTheme.bodySmall,
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: 12),
-              const FilledButton(
-                onPressed: null,
-                child: Text('Post'),
+              FilledButton(
+                onPressed: _c.canPost ? () => _post(fmt) : null,
+                child: _c.posting
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Post'),
               ),
             ],
           ),

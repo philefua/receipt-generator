@@ -6,6 +6,42 @@ import 'finance_repository.dart';
 import 'models/expense.dart';
 import 'models/expense_category.dart';
 
+/// One expense to be saved as part of a batch, such as a bank statement
+/// import. Everything else (role, time saved, category type) is decided when
+/// the batch is saved.
+class ExpenseDraft {
+  final DateTime date;
+  final String categoryId;
+  final double amount;
+  final String description;
+  final String? vendor;
+
+  const ExpenseDraft({
+    required this.date,
+    required this.categoryId,
+    required this.amount,
+    this.description = '',
+    this.vendor,
+  });
+}
+
+/// The outcome of [ExpenseRepository.addExpensesBatch].
+class ExpenseBatchResult {
+  /// A message for the user, or null when everything was saved.
+  final String? error;
+
+  /// Ids of the saved expenses, in the same order as the drafts.
+  final List<String> ids;
+
+  const ExpenseBatchResult.failed(String message)
+      : error = message,
+        ids = const [];
+
+  const ExpenseBatchResult.saved(this.ids) : error = null;
+
+  bool get ok => error == null;
+}
+
 /// Reads and writes expenses. Uses only the `hive` package so it can be tested
 /// directly. Rules enforced here (not only in the screens):
 ///  - amount must be above zero, rounded to 2 places
@@ -104,6 +140,89 @@ class ExpenseRepository {
       ),
     );
     return null;
+  }
+
+  /// Saves several manager expenses at once, all or none: every draft is
+  /// checked first, and when any one fails nothing is saved and the message
+  /// names it. The same rules as [addExpense] apply to each draft.
+  Future<ExpenseBatchResult> addExpensesBatch(
+    List<ExpenseDraft> drafts, {
+    required String paidFrom,
+    DateTime? now,
+  }) async {
+    final b = box;
+    if (b == null) {
+      return const ExpenseBatchResult.failed(
+          'Expenses are not available on this device.');
+    }
+    final catBox = FinanceRepository.instance.expenseCategoryBox;
+    if (catBox == null) {
+      return const ExpenseBatchResult.failed(
+          'Categories are not available on this device.');
+    }
+    if (drafts.isEmpty) {
+      return const ExpenseBatchResult.failed('There is nothing to post.');
+    }
+    final pf = paidFrom.trim();
+    if (pf.isEmpty) {
+      return const ExpenseBatchResult.failed('Choose how it was paid.');
+    }
+
+    final clock = now ?? DateTime.now();
+    final today = dateOnly(clock);
+    var stamp = clock.microsecondsSinceEpoch;
+    final built = <Expense>[];
+
+    for (final d in drafts) {
+      final v = d.vendor?.trim();
+      final name = (v != null && v.isNotEmpty)
+          ? v
+          : (d.description.trim().isEmpty ? 'An expense' : d.description.trim());
+      ExpenseBatchResult fail(String reason) => ExpenseBatchResult.failed(
+          'Nothing was posted. $name: $reason');
+
+      if (d.amount.isNaN || d.amount.isInfinite || d.amount <= 0) {
+        return fail('the amount must be above zero.');
+      }
+      final rounded = double.parse(d.amount.toStringAsFixed(2));
+      if (rounded <= 0) return fail('the amount must be above zero.');
+
+      final day = dateOnly(d.date);
+      if (day.isAfter(today)) return fail('the date is in the future.');
+
+      final cat = catBox.get(d.categoryId);
+      if (cat == null) return fail('the category no longer exists.');
+      if (cat.archived) return fail('the category "${cat.name}" is archived.');
+
+      while (b.containsKey('exp_$stamp') ||
+          built.any((e) => e.id == 'exp_$stamp')) {
+        stamp++;
+      }
+      final id = 'exp_$stamp';
+      stamp++;
+      built.add(
+        Expense(
+          id: id,
+          date: day,
+          createdAt: clock,
+          amount: rounded,
+          categoryId: cat.id,
+          categoryType: cat.group,
+          paidFrom: pf,
+          description: d.description.trim(),
+          vendor: (v == null || v.isEmpty) ? null : v,
+          createdByRole: Expense.roleManager,
+        ),
+      );
+    }
+
+    try {
+      await b.putAll({for (final e in built) e.id: e});
+    } catch (_) {
+      return const ExpenseBatchResult.failed(
+          'Nothing was posted. The expenses could not be saved on this device.');
+    }
+    return ExpenseBatchResult.saved([for (final e in built) e.id]);
   }
 
   /// Voids an expense (manager only). The reason is required. The record stays

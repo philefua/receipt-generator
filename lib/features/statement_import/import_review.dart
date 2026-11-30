@@ -60,6 +60,14 @@ class ReviewRow {
   /// The payee is one of the owner's own names.
   final bool ownerTransfer;
 
+  /// [ParsedTxn.index] of each statement row this line stands for: one for a
+  /// debit, one or more for a line of bank charges.
+  final List<int> txnIndexes;
+
+  /// An earlier import already posted this row, and that expense is still
+  /// there and not voided.
+  final bool alreadyPosted;
+
   const ReviewRow({
     required this.id,
     required this.type,
@@ -76,6 +84,8 @@ class ReviewRow {
     this.skipLabel,
     this.flagReason,
     this.ownerTransfer = false,
+    this.txnIndexes = const [],
+    this.alreadyPosted = false,
   });
 
   bool get flagged => flagReason != null;
@@ -112,6 +122,9 @@ class ReviewSummary {
   final int leftOutRows;
   final double selectedTotal;
 
+  /// Lines an earlier import already posted.
+  final int alreadyPostedRows;
+
   const ReviewSummary({
     required this.totalRows,
     required this.selectedRows,
@@ -119,12 +132,14 @@ class ReviewSummary {
     required this.flaggedRows,
     required this.leftOutRows,
     required this.selectedTotal,
+    this.alreadyPostedRows = 0,
   });
 }
 
 ReviewSummary summarizeReview(ReviewBuild build) {
   var selected = 0;
   var flagged = 0;
+  var posted = 0;
   var kobo = 0;
   for (final r in build.rows) {
     if (r.selected) {
@@ -132,6 +147,7 @@ ReviewSummary summarizeReview(ReviewBuild build) {
       kobo += _kobo(r.amount);
     }
     if (r.flagged) flagged++;
+    if (r.alreadyPosted) posted++;
   }
   return ReviewSummary(
     totalRows: build.rows.length,
@@ -140,6 +156,7 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     flaggedRows: flagged,
     leftOutRows: build.leftOut.length,
     selectedTotal: _money(kobo),
+    alreadyPostedRows: posted,
   );
 }
 
@@ -223,6 +240,29 @@ String _leftOutReason(ParsedTxn t) {
 const String _chargesUnmapped =
     'Bank charges are not set to one of your categories yet.';
 
+const String _alreadyPostedFlag =
+    'Already posted by an earlier import. Untick it, or void the earlier '
+    'expense first.';
+
+/// The note saved with an expense made from a statement line.
+String expenseDescriptionFor(ReviewRow r) {
+  String? clean(String? s) {
+    final t = s?.trim();
+    return (t == null || t.isEmpty) ? null : t;
+  }
+
+  final sub = clean(r.subtitle);
+  final bank = clean(clean(r.bankText)?.split('\n').first);
+  final String detail;
+  if (r.type == ReviewRowType.bankCharges) {
+    detail = sub == null ? r.title : '${r.title}: $sub';
+  } else {
+    detail = sub ?? bank ?? r.title;
+  }
+  final text = 'Bank import: $detail';
+  return text.length <= 200 ? text : text.substring(0, 200);
+}
+
 /// Turns a classified statement into the lines of the review list.
 ///
 /// Nothing is written anywhere. The user's choices on the review screen are
@@ -246,6 +286,7 @@ ReviewBuild buildReview({
   Set<String>? usableCategoryIds,
   Map<String, String> categoryOverrides = const {},
   Map<String, bool> selectionOverrides = const {},
+  Set<int> alreadyPosted = const {},
 }) {
   bool usable(String? id) =>
       id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
@@ -275,11 +316,13 @@ ReviewBuild buildReview({
       final picked = categoryOverrides[id];
       final changed = usable(picked);
       final categoryId = changed ? picked : decision.categoryId;
-      final selected = selectionOverrides[id] ?? !decision.skipped;
+      final posted = alreadyPosted.contains(t.index);
+      final selected = selectionOverrides[id] ?? (!decision.skipped && !posted);
 
       String? flag;
       if (selected) {
-        flag = changed ? null : _decisionFlag(decision, categoryId);
+        if (posted) flag = _alreadyPostedFlag;
+        flag ??= changed ? null : _decisionFlag(decision, categoryId);
         flag ??= issueByRow[t.sourceRow];
       }
 
@@ -298,9 +341,13 @@ ReviewBuild buildReview({
         categoryId: categoryId,
         categoryChanged: changed,
         selected: selected,
-        skipLabel: skip == null ? null : skipReasonLabel(skip),
+        skipLabel: posted
+            ? 'Already posted'
+            : (skip == null ? null : skipReasonLabel(skip)),
         flagReason: flag,
         ownerTransfer: decision.ownerTransfer,
+        txnIndexes: [t.index],
+        alreadyPosted: posted,
       );
       rows.add(row);
       byTxn[t] = row;
@@ -326,6 +373,8 @@ ReviewBuild buildReview({
     required double amount,
     required int sourceRow,
     required bool defaultSelected,
+    required List<int> txnIndexes,
+    bool posted = false,
     String? skipLabel,
     String? issue,
   }) {
@@ -334,7 +383,8 @@ ReviewBuild buildReview({
     final selected = selectionOverrides[id] ?? defaultSelected;
     String? flag;
     if (selected) {
-      flag = (changed || chargesOk) ? null : _chargesUnmapped;
+      if (posted) flag = _alreadyPostedFlag;
+      flag ??= (changed || chargesOk) ? null : _chargesUnmapped;
       flag ??= issue;
     }
     return ReviewRow(
@@ -351,6 +401,8 @@ ReviewBuild buildReview({
       selected: selected,
       skipLabel: defaultSelected ? null : skipLabel,
       flagReason: flag,
+      txnIndexes: txnIndexes,
+      alreadyPosted: posted,
     );
   }
 
@@ -361,6 +413,8 @@ ReviewBuild buildReview({
     ];
     if (fees.isEmpty) continue;
     coveredFees.addAll(fees);
+    final feeIndexes = [for (final f in fees) f.index];
+    final feesPosted = feeIndexes.any(alreadyPosted.contains);
     final parentRow = byTxn[g.parent];
     var kobo = 0;
     for (final f in fees) {
@@ -374,8 +428,12 @@ ReviewBuild buildReview({
       bankText: fees.map((f) => f.description).join('\n'),
       amount: _money(kobo),
       sourceRow: fees.first.sourceRow,
-      defaultSelected: parentRow?.selected ?? role == AccountRole.business,
-      skipLabel: 'Follows the transfer it belongs to',
+      defaultSelected:
+          !feesPosted && (parentRow?.selected ?? role == AccountRole.business),
+      skipLabel:
+          feesPosted ? 'Already posted' : 'Follows the transfer it belongs to',
+      txnIndexes: feeIndexes,
+      posted: feesPosted,
     ));
   }
 
@@ -388,8 +446,13 @@ ReviewBuild buildReview({
       subtitle: 'Bank charge not tied to a transfer',
       amount: t.debit,
       sourceRow: t.sourceRow,
-      defaultSelected: role == AccountRole.business,
-      skipLabel: 'Personal account',
+      defaultSelected:
+          !alreadyPosted.contains(t.index) && role == AccountRole.business,
+      skipLabel: alreadyPosted.contains(t.index)
+          ? 'Already posted'
+          : 'Personal account',
+      txnIndexes: [t.index],
+      posted: alreadyPosted.contains(t.index),
       issue: issueByRow[t.sourceRow] ??
           'This bank charge could not be tied to a transfer.',
     ));
