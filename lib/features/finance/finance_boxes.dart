@@ -47,6 +47,11 @@ class FinanceBoxes {
   /// adapter or typeId.
   static const String importLedgerBox = 'import_ledger_box';
 
+  /// Petty cash top-ups, one JSON text per record (no adapter, no typeId).
+  /// The float itself is never stored; it is worked out from these and the
+  /// expenses paid from Cash.
+  static const String pettyCashBox = 'petty_cash_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -60,6 +65,7 @@ class FinanceBoxes {
     expensesBox,
     importRulesBox,
     importLedgerBox,
+    pettyCashBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -102,6 +108,7 @@ class FinanceBoxes {
     await _open<Expense>(expensesBox);
     await _open<dynamic>(importRulesBox);
     await _open<dynamic>(importLedgerBox);
+    await _open<dynamic>(pettyCashBox);
     try {
       await FinanceRepository.instance.initialize();
     } catch (e) {

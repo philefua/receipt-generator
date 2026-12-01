@@ -364,6 +364,8 @@ class _ManagerReportsPageState extends State<ManagerReportsPage> {
               row('Receivables (owed to you)', s.receivablesMinor),
               row('Fixed assets (net book value)', s.assetNetBookValueMinor),
               row('Loans outstanding', s.loansOutstandingMinor),
+              if (s.pettyCashBalanceMinor != null)
+                row('Petty cash balance', s.pettyCashBalanceMinor!),
             ],
           ),
         ),

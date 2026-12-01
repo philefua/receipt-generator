@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 
 import '../finance/expense_repository.dart';
 import '../finance/loan_repository.dart';
+import '../finance/petty_cash_math.dart';
+import '../finance/petty_cash_repository.dart';
 import 'bank_profile.dart';
 import 'import_batch.dart';
 import 'import_ledger.dart';
@@ -34,13 +36,18 @@ class PostResult {
   final int expenseCount;
   final int repaymentCount;
 
+  /// How many petty cash top-ups were saved (rows marked as a cash
+  /// withdrawal).
+  final int topUpCount;
+
   const PostResult.failed(String message)
       : error = message,
         count = 0,
         total = 0,
         historySaved = true,
         expenseCount = 0,
-        repaymentCount = 0;
+        repaymentCount = 0,
+        topUpCount = 0;
 
   const PostResult.posted({
     required this.count,
@@ -48,6 +55,7 @@ class PostResult {
     required this.historySaved,
     this.expenseCount = 0,
     this.repaymentCount = 0,
+    this.topUpCount = 0,
   }) : error = null;
 
   bool get ok => error == null;
@@ -64,12 +72,17 @@ class UndoResult {
   /// How many loan repayments were voided now.
   final int repaymentCount;
 
+  /// How many petty cash top-ups were voided now.
+  final int topUpCount;
+
   const UndoResult.failed(String message)
       : error = message,
         count = 0,
-        repaymentCount = 0;
+        repaymentCount = 0,
+        topUpCount = 0;
 
-  const UndoResult.undone(this.count, {this.repaymentCount = 0})
+  const UndoResult.undone(this.count,
+      {this.repaymentCount = 0, this.topUpCount = 0})
       : error = null;
 
   bool get ok => error == null;
@@ -128,6 +141,29 @@ Future<int> _voidRepaymentRecords(List<String> ids, String reason) async {
   return voided;
 }
 
+Future<TopUpBatchResult> _defaultSaveTopUps(List<TopUpDraft> drafts) =>
+    PettyCashRepository.instance.addTopUpsBatch(drafts);
+
+Future<bool> _defaultDiscardTopUps(List<String> ids) =>
+    PettyCashRepository.instance.discardBatch(ids);
+
+/// Voids each petty cash top-up that is still live. Returns how many it
+/// voided now.
+Future<int> _voidTopUpRecords(List<String> ids, String reason) async {
+  final repo = PettyCashRepository.instance;
+  if (!repo.isReady) {
+    throw StateError('Petty cash is not available on this device.');
+  }
+  var voided = 0;
+  for (final id in ids) {
+    if (!repo.isLive(id)) continue;
+    final error = await repo.voidTopUp(id, reason);
+    if (error != null) throw StateError(error);
+    voided++;
+  }
+  return voided;
+}
+
 /// The active loans a repayment can be linked to.
 List<LoanChoice> _loadActiveLoans() {
   final repo = LoanRepository.instance;
@@ -173,6 +209,9 @@ class ImportReviewController extends ChangeNotifier {
         saveRepayments,
     Future<int> Function(List<String> ids, String reason)? voidRepayments,
     Future<bool> Function(List<String> expenseIds)? discardExpenses,
+    Future<TopUpBatchResult> Function(List<TopUpDraft> drafts)? saveTopUps,
+    Future<int> Function(List<String> ids, String reason)? voidTopUps,
+    Future<bool> Function(List<String> ids)? discardTopUps,
     List<LoanChoice> Function()? loadLoans,
     String Function(String categoryId)? categoryName,
   })  : _store = store ?? ImportRulesStore(),
@@ -185,6 +224,9 @@ class ImportReviewController extends ChangeNotifier {
         _saveRepayments = saveRepayments ?? _defaultSaveRepayments,
         _voidRepayments = voidRepayments ?? _voidRepaymentRecords,
         _discardExpenses = discardExpenses ?? _defaultDiscardExpenses,
+        _saveTopUps = saveTopUps ?? _defaultSaveTopUps,
+        _voidTopUps = voidTopUps ?? _voidTopUpRecords,
+        _discardTopUps = discardTopUps ?? _defaultDiscardTopUps,
         _loadLoans = loadLoans ?? _loadActiveLoans,
         _categoryName = categoryName ?? _expenseCategoryName {
     rules = _store.load();
@@ -204,6 +246,9 @@ class ImportReviewController extends ChangeNotifier {
       List<RepaymentDraft> drafts, String paidFrom) _saveRepayments;
   final Future<int> Function(List<String> ids, String reason) _voidRepayments;
   final Future<bool> Function(List<String> expenseIds) _discardExpenses;
+  final Future<TopUpBatchResult> Function(List<TopUpDraft> drafts) _saveTopUps;
+  final Future<int> Function(List<String> ids, String reason) _voidTopUps;
+  final Future<bool> Function(List<String> ids) _discardTopUps;
   final List<LoanChoice> Function() _loadLoans;
   final String Function(String categoryId) _categoryName;
 
@@ -225,6 +270,10 @@ class ImportReviewController extends ChangeNotifier {
 
   /// Rows the user split, by row id. Kept for this review only.
   final Map<String, RowSplit> _splits = {};
+
+  /// Rows marked as a cash withdrawal into petty cash, by row id. Kept for
+  /// this review only.
+  final Set<String> _pettyCashRows = {};
 
   /// Active loans, read again on every rebuild of the review.
   List<LoanChoice> _loans = const [];
@@ -346,6 +395,7 @@ class ImportReviewController extends ChangeNotifier {
     _categoryOverrides.clear();
     _selectionOverrides.clear();
     _splits.clear();
+    _pettyCashRows.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
 
@@ -368,6 +418,7 @@ class ImportReviewController extends ChangeNotifier {
     _categoryOverrides.clear();
     _selectionOverrides.clear();
     _splits.clear();
+    _pettyCashRows.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
     _notify();
@@ -429,6 +480,7 @@ class ImportReviewController extends ChangeNotifier {
       alreadyPosted: _alreadyPosted,
       splitOverrides: _splits,
       loans: _loans,
+      pettyCashRows: _pettyCashRows,
     );
     _notify();
   }
@@ -527,7 +579,25 @@ class ImportReviewController extends ChangeNotifier {
       _splits.remove(row.id);
     } else {
       _splits[row.id] = clean;
+      _pettyCashRows.remove(row.id);
       if (!row.alreadyPosted) _selectionOverrides[row.id] = true;
+    }
+    _recompute();
+  }
+
+  /// Marks one debit as a cash withdrawal into petty cash, or takes the mark
+  /// off. A marked row posts a petty cash top-up and no expense, so it needs
+  /// no category and cannot also be split. The row is ticked, since the user
+  /// is working on it. Only a spending row that was not posted before can be
+  /// marked.
+  void setPettyCash(ReviewRow row, bool on) {
+    if (on) {
+      if (row.type != ReviewRowType.spending || row.alreadyPosted) return;
+      _pettyCashRows.add(row.id);
+      _splits.remove(row.id);
+      _selectionOverrides[row.id] = true;
+    } else {
+      _pettyCashRows.remove(row.id);
     }
     _recompute();
   }
@@ -600,12 +670,36 @@ class ImportReviewController extends ChangeNotifier {
       ];
       final expenseDrafts = <ExpenseDraft>[];
       final repaymentDrafts = <RepaymentDraft>[];
+      final topUpDrafts = <TopUpDraft>[];
 
-      // For each row: where its expenses and its repayment are in the drafts.
+      // For each row: where its expenses, its repayment and its petty cash
+      // top-up are in the drafts.
       final expenseAt = <List<int>>[];
       final repaymentAt = <int?>[];
+      final topUpAt = <int?>[];
+      final postedAt = DateTime.now();
 
       for (final r in rows) {
+        if (r.pettyCash) {
+          // A cash withdrawal moves money from the bank into the float. It is
+          // not an expense, so no expense draft is made.
+          final draft = TopUpDraft(
+            date: PettyCashRepository.dateOnly(r.date),
+            amount: r.amount,
+            source: PettyCashSource.bankWithdrawal,
+            note: expenseDescriptionFor(r),
+            fromImport: true,
+          );
+          final problem = PettyCashRepository.problemWith(draft, postedAt);
+          if (problem != null) {
+            return PostResult.failed('${r.title}: $problem');
+          }
+          expenseAt.add(const <int>[]);
+          repaymentAt.add(null);
+          topUpAt.add(topUpDrafts.length);
+          topUpDrafts.add(draft);
+          continue;
+        }
         final mine = <int>[];
         int? repayment;
         final split = r.split;
@@ -659,6 +753,7 @@ class ImportReviewController extends ChangeNotifier {
         }
         expenseAt.add(mine);
         repaymentAt.add(repayment);
+        topUpAt.add(null);
       }
 
       // Every repayment is checked before anything is written, so a problem
@@ -693,6 +788,36 @@ class ImportReviewController extends ChangeNotifier {
         expenseIds = saved.ids;
       }
 
+      var topUpIds = <String>[];
+      if (topUpDrafts.isNotEmpty) {
+        TopUpBatchResult? saved;
+        try {
+          saved = await _saveTopUps(topUpDrafts);
+        } catch (_) {
+          saved = null;
+        }
+        if (saved == null ||
+            !saved.ok ||
+            saved.ids.length != topUpDrafts.length) {
+          // Take back the expenses saved a moment ago, so nothing is half done.
+          var undone = true;
+          if (expenseIds.isNotEmpty) {
+            try {
+              undone = await _discardExpenses(expenseIds);
+            } catch (_) {
+              undone = false;
+            }
+          }
+          final why = saved?.error ??
+              'The petty cash top-ups could not be saved on this device.';
+          return PostResult.failed(undone
+              ? why
+              : '$why Some expenses were saved before this failed. Check the '
+                  'Expenses tab before trying again.');
+        }
+        topUpIds = saved.ids;
+      }
+
       var repaymentIds = <String>[];
       if (repaymentDrafts.isNotEmpty) {
         RepaymentBatchResult? saved;
@@ -704,7 +829,8 @@ class ImportReviewController extends ChangeNotifier {
         if (saved == null ||
             !saved.ok ||
             saved.ids.length != repaymentDrafts.length) {
-          // Take back the expenses saved a moment ago, so nothing is half done.
+          // Take back the expenses and top-ups saved a moment ago, so nothing
+          // is half done.
           var undone = true;
           if (expenseIds.isNotEmpty) {
             try {
@@ -713,12 +839,27 @@ class ImportReviewController extends ChangeNotifier {
               undone = false;
             }
           }
+          var topUpsUndone = true;
+          if (topUpIds.isNotEmpty) {
+            try {
+              topUpsUndone = await _discardTopUps(topUpIds);
+            } catch (_) {
+              topUpsUndone = false;
+            }
+          }
           final why = saved?.error ??
               'The loan repayments could not be saved on this device.';
-          return PostResult.failed(undone
-              ? why
-              : '$why Some expenses were saved before this failed. Check the '
-                  'Expenses tab before trying again.');
+          if (!undone) {
+            return PostResult.failed(
+                '$why Some expenses were saved before this failed. Check the '
+                'Expenses tab before trying again.');
+          }
+          if (!topUpsUndone) {
+            return PostResult.failed(
+                '$why Some petty cash top-ups were saved before this failed. '
+                'Check the petty cash history before trying again.');
+          }
+          return PostResult.failed(why);
         }
         repaymentIds = saved.ids;
       }
@@ -733,6 +874,7 @@ class ImportReviewController extends ChangeNotifier {
         final ids = <String>[
           for (final j in expenseAt[i]) expenseIds[j],
           if (repaymentAt[i] != null) repaymentIds[repaymentAt[i]!],
+          if (topUpAt[i] != null) topUpIds[topUpAt[i]!],
         ];
         final stored = ImportLedger.joinIds(ids);
         for (final index in rows[i].txnIndexes) {
@@ -741,7 +883,6 @@ class ImportReviewController extends ChangeNotifier {
         }
       }
       var historySaved = await _ledger.record(key, entries);
-      final postedAt = DateTime.now();
       final batchSaved = await _ledger.recordBatch(ImportBatch(
         id: 'b_${postedAt.microsecondsSinceEpoch}',
         postedAt: postedAt,
@@ -749,6 +890,7 @@ class ImportReviewController extends ChangeNotifier {
         accountKey: key,
         expenseIds: expenseIds,
         loanRepaymentIds: repaymentIds,
+        pettyCashIds: topUpIds,
         total: kobo / 100.0,
       ));
       historySaved = historySaved && batchSaved;
@@ -760,6 +902,7 @@ class ImportReviewController extends ChangeNotifier {
         historySaved: historySaved,
         expenseCount: expenseIds.length,
         repaymentCount: repaymentIds.length,
+        topUpCount: topUpIds.length,
       );
       close();
       return result;
@@ -787,19 +930,26 @@ class ImportReviewController extends ChangeNotifier {
     final reason = 'Statement import undone: ${batch.fileName}';
     final int voided;
     final int repaymentsVoided;
+    final int topUpsVoided;
     try {
-      voided = await _voidExpenses(batch.expenseIds, reason);
+      voided = batch.expenseIds.isEmpty
+          ? 0
+          : await _voidExpenses(batch.expenseIds, reason);
       repaymentsVoided = batch.loanRepaymentIds.isEmpty
           ? 0
           : await _voidRepayments(batch.loanRepaymentIds, reason);
+      topUpsVoided = batch.pettyCashIds.isEmpty
+          ? 0
+          : await _voidTopUps(batch.pettyCashIds, reason);
     } catch (_) {
       _notify();
       return const UndoResult.failed(
-          'Some expenses or loan repayments could not be voided. Tap Undo '
-          'again to finish.');
+          'Some expenses, loan repayments or petty cash top-ups could not be '
+          'voided. Tap Undo again to finish.');
     }
     await _ledger.markBatchUndone(batch.id, DateTime.now());
     _notify();
-    return UndoResult.undone(voided, repaymentCount: repaymentsVoided);
+    return UndoResult.undone(voided,
+        repaymentCount: repaymentsVoided, topUpCount: topUpsVoided);
   }
 }

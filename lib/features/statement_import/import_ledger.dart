@@ -7,6 +7,7 @@ import 'package:hive/hive.dart';
 import '../finance/expense_repository.dart';
 import '../finance/finance_boxes.dart';
 import '../finance/loan_repository.dart';
+import '../finance/petty_cash_repository.dart';
 import 'import_batch.dart';
 import 'models/parsed_txn.dart';
 
@@ -20,7 +21,8 @@ String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
 /// printed a reference, under a second key made from the reference and the
 /// amount. The value is the id of the record that was created, or several ids
 /// joined by commas when one debit was split into several records (expenses
-/// `exp_...` and a loan repayment `lt_...`).
+/// `exp_...` and a loan repayment `lt_...`). A cash withdrawal posted to
+/// petty cash is a top-up `pc_...` and makes no expense.
 ///
 /// A row counts as "already posted" while at least one of its records still
 /// exists and is not voided. Voiding all of them frees the statement row to
@@ -43,6 +45,9 @@ class ImportLedger {
   static const String loanRepaymentPrefix = 'lt_';
 
   static bool _recordIsLive(String id) {
+    if (id.startsWith(PettyCashRepository.idPrefix)) {
+      return PettyCashRepository.instance.isLive(id);
+    }
     if (id.startsWith(loanRepaymentPrefix)) {
       final t = LoanRepository.instance.transactionBox?.get(id);
       return t != null && t.voidedAt == null;

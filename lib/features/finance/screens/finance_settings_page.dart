@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../../state/app_state_controller.dart';
 import '../finance_repository.dart';
+import '../petty_cash_math.dart';
 import 'expense_categories_page.dart';
 
 /// Manager-only finance settings. Reached from the Manager Backend.
@@ -106,6 +107,10 @@ class _FinanceSettingsPageState extends State<FinanceSettingsPage> {
   }
 
   void _removePaidFrom(String name) {
+    if (drawsOnPettyCash(name)) {
+      _snack('Petty cash draws on "$pettyCashPaidFrom", so it cannot be removed.');
+      return;
+    }
     if (_paidFrom.length <= 1) {
       _snack('Keep at least one option.');
       return;

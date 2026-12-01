@@ -4,6 +4,7 @@ import 'finance_boxes.dart';
 import 'models/asset_category.dart';
 import 'models/expense_category.dart';
 import 'models/finance_settings.dart';
+import 'petty_cash_math.dart';
 
 /// Reads and writes finance settings and categories.
 ///
@@ -218,6 +219,9 @@ class FinanceRepository {
   /// Removes an option from the list. Old records keep their stored text.
   Future<String?> removePaidFrom(String name) async {
     final s = settings;
+    if (drawsOnPettyCash(name)) {
+      return 'Petty cash draws on "$pettyCashPaidFrom", so it cannot be removed.';
+    }
     if (s.paidFromOptions.length <= 1) return 'Keep at least one option.';
     s.paidFromOptions = s.paidFromOptions.where((o) => o != name).toList();
     await saveSettings(s);
