@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../finance/expense_repository.dart';
+import '../finance/loan_repository.dart';
 import 'bank_profile.dart';
 import 'import_batch.dart';
 import 'import_ledger.dart';
@@ -10,6 +11,7 @@ import 'models/parsed_txn.dart';
 import 'profile_loader.dart';
 import 'rules/import_rules.dart';
 import 'rules/name_matcher.dart';
+import 'split_parts.dart';
 import 'statement_classifier.dart';
 import 'statement_loader.dart';
 import 'statement_parser.dart';
@@ -26,16 +28,26 @@ class PostResult {
   /// importing the same statement again would not spot them as duplicates.
   final bool historySaved;
 
+  /// How many expenses and how many loan repayments were saved. One
+  /// statement row can make several (a split), so these can differ from
+  /// [count].
+  final int expenseCount;
+  final int repaymentCount;
+
   const PostResult.failed(String message)
       : error = message,
         count = 0,
         total = 0,
-        historySaved = true;
+        historySaved = true,
+        expenseCount = 0,
+        repaymentCount = 0;
 
   const PostResult.posted({
     required this.count,
     required this.total,
     required this.historySaved,
+    this.expenseCount = 0,
+    this.repaymentCount = 0,
   }) : error = null;
 
   bool get ok => error == null;
@@ -49,11 +61,16 @@ class UndoResult {
   /// How many expenses were voided now (ones already voided are not counted).
   final int count;
 
+  /// How many loan repayments were voided now.
+  final int repaymentCount;
+
   const UndoResult.failed(String message)
       : error = message,
-        count = 0;
+        count = 0,
+        repaymentCount = 0;
 
-  const UndoResult.undone(this.count) : error = null;
+  const UndoResult.undone(this.count, {this.repaymentCount = 0})
+      : error = null;
 
   bool get ok => error == null;
 }
@@ -80,6 +97,58 @@ Future<int> _voidInExpenses(List<String> ids, String reason) async {
   return voided;
 }
 
+Future<String?> _defaultCheckRepayments(
+        List<RepaymentDraft> drafts, String paidFrom) async =>
+    LoanRepository.instance
+        .checkRepaymentsBatch(drafts, paymentMethod: paidFrom);
+
+Future<RepaymentBatchResult> _defaultSaveRepayments(
+        List<RepaymentDraft> drafts, String paidFrom) =>
+    LoanRepository.instance.addRepaymentsBatch(drafts, paymentMethod: paidFrom);
+
+Future<bool> _defaultDiscardExpenses(List<String> ids) =>
+    ExpenseRepository.instance.discardBatch(ids);
+
+/// Voids each loan repayment that is still live. Returns how many it voided
+/// now.
+Future<int> _voidRepaymentRecords(List<String> ids, String reason) async {
+  final repo = LoanRepository.instance;
+  final box = repo.transactionBox;
+  if (box == null) {
+    throw StateError('Loans are not available on this device.');
+  }
+  var voided = 0;
+  for (final id in ids) {
+    final t = box.get(id);
+    if (t == null || t.voidedAt != null) continue;
+    final error = await repo.voidRepayment(t, reason);
+    if (error != null) throw StateError(error);
+    voided++;
+  }
+  return voided;
+}
+
+/// The active loans a repayment can be linked to.
+List<LoanChoice> _loadActiveLoans() {
+  final repo = LoanRepository.instance;
+  if (!repo.isReady) return const [];
+  return [
+    for (final s in repo.snapshots())
+      if (s.isActive)
+        LoanChoice(
+          id: s.loan.id,
+          lenderName: s.loan.lenderName,
+          lenderType: s.loan.lenderType,
+          dateReceived: s.loan.dateReceived,
+          principalKobo: (s.loan.principal * 100).round(),
+          outstandingKobo: s.outstandingMinor,
+        ),
+  ];
+}
+
+String _expenseCategoryName(String id) =>
+    ExpenseRepository.instance.categoryName(id);
+
 /// Holds one statement being reviewed on the Import tab.
 ///
 /// Reviewing writes nothing but the importer's own rules (account role, payee
@@ -97,12 +166,27 @@ class ImportReviewController extends ChangeNotifier {
             List<ExpenseDraft> drafts, String paidFrom)?
         saveExpenses,
     Future<int> Function(List<String> ids, String reason)? voidExpenses,
+    Future<String?> Function(List<RepaymentDraft> drafts, String paidFrom)?
+        checkRepayments,
+    Future<RepaymentBatchResult> Function(
+            List<RepaymentDraft> drafts, String paidFrom)?
+        saveRepayments,
+    Future<int> Function(List<String> ids, String reason)? voidRepayments,
+    Future<bool> Function(List<String> expenseIds)? discardExpenses,
+    List<LoanChoice> Function()? loadLoans,
+    String Function(String categoryId)? categoryName,
   })  : _store = store ?? ImportRulesStore(),
         _usableCategoryIds = usableCategoryIds ?? (() => null),
         _loadProfiles = loadProfiles ?? (() => ProfileLoader.loadBuiltIn()),
         _ledger = ledger ?? ImportLedger(),
         _saveExpenses = saveExpenses ?? _saveToExpenses,
-        _voidExpenses = voidExpenses ?? _voidInExpenses {
+        _voidExpenses = voidExpenses ?? _voidInExpenses,
+        _checkRepayments = checkRepayments ?? _defaultCheckRepayments,
+        _saveRepayments = saveRepayments ?? _defaultSaveRepayments,
+        _voidRepayments = voidRepayments ?? _voidRepaymentRecords,
+        _discardExpenses = discardExpenses ?? _defaultDiscardExpenses,
+        _loadLoans = loadLoans ?? _loadActiveLoans,
+        _categoryName = categoryName ?? _expenseCategoryName {
     rules = _store.load();
     rulesProblem = _store.loadProblem;
   }
@@ -114,6 +198,14 @@ class ImportReviewController extends ChangeNotifier {
   final Future<ExpenseBatchResult> Function(
       List<ExpenseDraft> drafts, String paidFrom) _saveExpenses;
   final Future<int> Function(List<String> ids, String reason) _voidExpenses;
+  final Future<String?> Function(List<RepaymentDraft> drafts, String paidFrom)
+      _checkRepayments;
+  final Future<RepaymentBatchResult> Function(
+      List<RepaymentDraft> drafts, String paidFrom) _saveRepayments;
+  final Future<int> Function(List<String> ids, String reason) _voidRepayments;
+  final Future<bool> Function(List<String> expenseIds) _discardExpenses;
+  final List<LoanChoice> Function() _loadLoans;
+  final String Function(String categoryId) _categoryName;
 
   ImportRules rules = const ImportRules();
 
@@ -130,6 +222,12 @@ class ImportReviewController extends ChangeNotifier {
 
   final Map<String, String> _categoryOverrides = {};
   final Map<String, bool> _selectionOverrides = {};
+
+  /// Rows the user split, by row id. Kept for this review only.
+  final Map<String, RowSplit> _splits = {};
+
+  /// Active loans, read again on every rebuild of the review.
+  List<LoanChoice> _loans = const [];
 
   /// [ParsedTxn.index] of the statement rows an earlier import posted.
   Set<int> _alreadyPosted = const {};
@@ -153,6 +251,10 @@ class ImportReviewController extends ChangeNotifier {
 
   ReviewSummary get summary => summarizeReview(_review);
 
+  /// The active loans a repayment can be linked to (settled and voided loans
+  /// are left out).
+  List<LoanChoice> get loanChoices => _loans;
+
   /// Why posting is not possible right now, or null when it is.
   String? get postBlocker {
     if (_parsed == null) return 'Open a statement first.';
@@ -161,8 +263,8 @@ class ImportReviewController extends ChangeNotifier {
     if (s.blockingRows > 0) {
       final n = s.blockingRows;
       return 'Untick or fix the $n ticked ${n == 1 ? 'row' : 'rows'} that '
-          '${n == 1 ? 'is' : 'are'} already posted or ${n == 1 ? 'has' : 'have'} '
-          'no category.';
+          '${n == 1 ? 'is' : 'are'} already posted, ${n == 1 ? 'has' : 'have'} '
+          'no category or ${n == 1 ? 'has a split' : 'have splits'} to fix.';
     }
     return null;
   }
@@ -243,6 +345,7 @@ class ImportReviewController extends ChangeNotifier {
     );
     _categoryOverrides.clear();
     _selectionOverrides.clear();
+    _splits.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
 
@@ -264,6 +367,7 @@ class ImportReviewController extends ChangeNotifier {
     _alreadyPosted = const {};
     _categoryOverrides.clear();
     _selectionOverrides.clear();
+    _splits.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
     _notify();
@@ -309,6 +413,11 @@ class ImportReviewController extends ChangeNotifier {
       ),
     );
     _classification = c;
+    try {
+      _loans = _loadLoans();
+    } catch (_) {
+      _loans = const [];
+    }
     _review = buildReview(
       parsed: p,
       classification: c,
@@ -318,6 +427,8 @@ class ImportReviewController extends ChangeNotifier {
       categoryOverrides: _categoryOverrides,
       selectionOverrides: _selectionOverrides,
       alreadyPosted: _alreadyPosted,
+      splitOverrides: _splits,
+      loans: _loans,
     );
     _notify();
   }
@@ -407,6 +518,45 @@ class ImportReviewController extends ChangeNotifier {
     return true;
   }
 
+  /// Splits one debit into parts (expense categories, loan principal, loan
+  /// interest). The row is ticked, since the user is working on it. The split
+  /// is kept for this review only.
+  void setSplit(ReviewRow row, RowSplit split) {
+    final clean = split.normalized();
+    if (clean.parts.isEmpty) {
+      _splits.remove(row.id);
+    } else {
+      _splits[row.id] = clean;
+      if (!row.alreadyPosted) _selectionOverrides[row.id] = true;
+    }
+    _recompute();
+  }
+
+  /// Takes a split off a row, so it is posted whole under its category again.
+  void clearSplit(String rowId) {
+    _splits.remove(rowId);
+    _recompute();
+  }
+
+  /// The loan to preselect for a repayment from [row]: the one remembered
+  /// for its payee while that loan is still active, else the only active
+  /// loan, else none.
+  String? suggestedLoanId(ReviewRow row) {
+    final remembered = rules.payeeLoanFor(row.payee)?.loanId;
+    if (remembered != null && _loans.any((l) => l.id == remembered)) {
+      return remembered;
+    }
+    return _loans.length == 1 ? _loans.first.id : null;
+  }
+
+  /// Remembers that repayments to [payee] are for [loanId]. Returns false
+  /// when that could not be saved on this device.
+  Future<bool> rememberPayeeLoan(String payee, String loanId) async {
+    final ok = await _saveRules(rules.withPayeeLoan(payee, loanId));
+    _recompute();
+    return ok;
+  }
+
   /// Adds [payee] to the owner's own names and re-reads the statement with
   /// it. Returns false when the name could not be saved on this device.
   Future<bool> markPayeeMine(String payee) async {
@@ -448,34 +598,129 @@ class ImportReviewController extends ChangeNotifier {
         for (final r in _review.rows)
           if (r.selected) r,
       ];
-      final drafts = <ExpenseDraft>[];
+      final expenseDrafts = <ExpenseDraft>[];
+      final repaymentDrafts = <RepaymentDraft>[];
+
+      // For each row: where its expenses and its repayment are in the drafts.
+      final expenseAt = <List<int>>[];
+      final repaymentAt = <int?>[];
+
       for (final r in rows) {
-        final category = r.categoryId;
-        if (category == null || category.isEmpty) {
-          return PostResult.failed('${r.title} has no category.');
+        final mine = <int>[];
+        int? repayment;
+        final split = r.split;
+        if (split == null) {
+          final category = r.categoryId;
+          if (category == null || category.isEmpty) {
+            return PostResult.failed('${r.title} has no category.');
+          }
+          mine.add(expenseDrafts.length);
+          expenseDrafts.add(ExpenseDraft(
+            date: r.date,
+            categoryId: category,
+            amount: r.amount,
+            vendor: r.payee,
+            description: expenseDescriptionFor(r),
+          ));
+        } else {
+          if (r.blockPost) return PostResult.failed('${r.title}: ${r.flagReason}');
+          final parts = split.expenseParts;
+          for (var i = 0; i < parts.length; i++) {
+            final category = parts[i].categoryId;
+            if (category == null || category.isEmpty) {
+              return PostResult.failed('${r.title} has a part with no category.');
+            }
+            final label = parts.length > 1
+                ? 'part ${i + 1} of ${parts.length}, ${_categoryName(category)}'
+                : _categoryName(category);
+            mine.add(expenseDrafts.length);
+            expenseDrafts.add(ExpenseDraft(
+              date: r.date,
+              categoryId: category,
+              amount: parts[i].amountKobo / 100.0,
+              vendor: r.payee,
+              description: expenseDescriptionFor(r, partLabel: label),
+            ));
+          }
+          if (split.hasLoan) {
+            final loanId = split.loanId;
+            if (loanId == null) {
+              return PostResult.failed('${r.title}: choose which loan this is for.');
+            }
+            repayment = repaymentDrafts.length;
+            repaymentDrafts.add(RepaymentDraft(
+              loanId: loanId,
+              date: r.date,
+              principalAmount: split.principalKobo / 100.0,
+              interestAmount: split.interestKobo / 100.0,
+              note: expenseDescriptionFor(r),
+            ));
+          }
         }
-        drafts.add(ExpenseDraft(
-          date: r.date,
-          categoryId: category,
-          amount: r.amount,
-          vendor: r.payee,
-          description: expenseDescriptionFor(r),
-        ));
+        expenseAt.add(mine);
+        repaymentAt.add(repayment);
       }
 
-      final ExpenseBatchResult saved;
-      try {
-        saved = await _saveExpenses(drafts, paidFrom);
-      } catch (_) {
-        return const PostResult.failed(
-            'Nothing was posted. The expenses could not be saved on this device.');
+      // Every repayment is checked before anything is written, so a problem
+      // with a loan stops the whole posting.
+      if (repaymentDrafts.isNotEmpty) {
+        final String? problem;
+        try {
+          problem = await _checkRepayments(repaymentDrafts, paidFrom);
+        } catch (_) {
+          return const PostResult.failed(
+              'Nothing was posted. The loans could not be read on this device.');
+        }
+        if (problem != null) return PostResult.failed(problem);
       }
-      if (!saved.ok) {
-        return PostResult.failed(saved.error ?? 'The expenses could not be saved.');
+
+      var expenseIds = <String>[];
+      if (expenseDrafts.isNotEmpty) {
+        final ExpenseBatchResult saved;
+        try {
+          saved = await _saveExpenses(expenseDrafts, paidFrom);
+        } catch (_) {
+          return const PostResult.failed(
+              'Nothing was posted. The expenses could not be saved on this device.');
+        }
+        if (!saved.ok) {
+          return PostResult.failed(saved.error ?? 'The expenses could not be saved.');
+        }
+        if (saved.ids.length != expenseDrafts.length) {
+          return const PostResult.failed(
+              'The expenses could not be saved. Check the Expenses tab before trying again.');
+        }
+        expenseIds = saved.ids;
       }
-      if (saved.ids.length != rows.length) {
-        return const PostResult.failed(
-            'The expenses could not be saved. Check the Expenses tab before trying again.');
+
+      var repaymentIds = <String>[];
+      if (repaymentDrafts.isNotEmpty) {
+        RepaymentBatchResult? saved;
+        try {
+          saved = await _saveRepayments(repaymentDrafts, paidFrom);
+        } catch (_) {
+          saved = null;
+        }
+        if (saved == null ||
+            !saved.ok ||
+            saved.ids.length != repaymentDrafts.length) {
+          // Take back the expenses saved a moment ago, so nothing is half done.
+          var undone = true;
+          if (expenseIds.isNotEmpty) {
+            try {
+              undone = await _discardExpenses(expenseIds);
+            } catch (_) {
+              undone = false;
+            }
+          }
+          final why = saved?.error ??
+              'The loan repayments could not be saved on this device.';
+          return PostResult.failed(undone
+              ? why
+              : '$why Some expenses were saved before this failed. Check the '
+                  'Expenses tab before trying again.');
+        }
+        repaymentIds = saved.ids;
       }
 
       final byIndex = <int, ParsedTxn>{
@@ -485,9 +730,14 @@ class ImportReviewController extends ChangeNotifier {
       var kobo = 0;
       for (var i = 0; i < rows.length; i++) {
         kobo += (rows[i].amount * 100).round();
+        final ids = <String>[
+          for (final j in expenseAt[i]) expenseIds[j],
+          if (repaymentAt[i] != null) repaymentIds[repaymentAt[i]!],
+        ];
+        final stored = ImportLedger.joinIds(ids);
         for (final index in rows[i].txnIndexes) {
           final txn = byIndex[index];
-          if (txn != null) entries.add(MapEntry(txn, saved.ids[i]));
+          if (txn != null) entries.add(MapEntry(txn, stored));
         }
       }
       var historySaved = await _ledger.record(key, entries);
@@ -497,7 +747,8 @@ class ImportReviewController extends ChangeNotifier {
         postedAt: postedAt,
         fileName: _fileName ?? 'Statement',
         accountKey: key,
-        expenseIds: saved.ids,
+        expenseIds: expenseIds,
+        loanRepaymentIds: repaymentIds,
         total: kobo / 100.0,
       ));
       historySaved = historySaved && batchSaved;
@@ -507,6 +758,8 @@ class ImportReviewController extends ChangeNotifier {
         count: rows.length,
         total: kobo / 100.0,
         historySaved: historySaved,
+        expenseCount: expenseIds.length,
+        repaymentCount: repaymentIds.length,
       );
       close();
       return result;
@@ -531,17 +784,22 @@ class ImportReviewController extends ChangeNotifier {
       return const UndoResult.failed('That import was already undone.');
     }
 
+    final reason = 'Statement import undone: ${batch.fileName}';
     final int voided;
+    final int repaymentsVoided;
     try {
-      voided = await _voidExpenses(
-          batch.expenseIds, 'Statement import undone: ${batch.fileName}');
+      voided = await _voidExpenses(batch.expenseIds, reason);
+      repaymentsVoided = batch.loanRepaymentIds.isEmpty
+          ? 0
+          : await _voidRepayments(batch.loanRepaymentIds, reason);
     } catch (_) {
       _notify();
       return const UndoResult.failed(
-          'Some expenses could not be voided. Tap Undo again to finish.');
+          'Some expenses or loan repayments could not be voided. Tap Undo '
+          'again to finish.');
     }
     await _ledger.markBatchUndone(batch.id, DateTime.now());
     _notify();
-    return UndoResult.undone(voided);
+    return UndoResult.undone(voided, repaymentCount: repaymentsVoided);
   }
 }

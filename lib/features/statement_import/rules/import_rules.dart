@@ -25,6 +25,21 @@ class PayeeRule {
   });
 }
 
+/// "Repayments to this payee are for this loan." Saved when the user asks to
+/// remember the lender on the split sheet. The loan is only a suggestion the
+/// next time: it is used only while that loan is still active.
+class PayeeLoanRule {
+  final String key;
+  final String payee;
+  final String loanId;
+
+  const PayeeLoanRule({
+    required this.key,
+    required this.payee,
+    required this.loanId,
+  });
+}
+
 /// Builds the key an account's role is remembered under: the account number
 /// when the statement has one, otherwise the profile plus a name the user gave
 /// the account (a file name is not stable, a re-download changes it).
@@ -55,6 +70,9 @@ class ImportRules {
 
   final List<PayeeRule> payeeRules;
 
+  /// Which loan a lender's repayments belong to, by payee.
+  final List<PayeeLoanRule> payeeLoanRules;
+
   /// Extra narration words the user added, per type.
   final Map<CategoryType, List<String>> extraKeywords;
 
@@ -74,6 +92,7 @@ class ImportRules {
   const ImportRules({
     this.typeMap = const {},
     this.payeeRules = const [],
+    this.payeeLoanRules = const [],
     this.extraKeywords = const {},
     this.skipPatterns = defaultSkipPatterns,
     this.accountRoles = const {},
@@ -85,6 +104,7 @@ class ImportRules {
   ImportRules copyWith({
     Map<CategoryType, String>? typeMap,
     List<PayeeRule>? payeeRules,
+    List<PayeeLoanRule>? payeeLoanRules,
     Map<CategoryType, List<String>>? extraKeywords,
     List<String>? skipPatterns,
     Map<String, AccountRole>? accountRoles,
@@ -95,6 +115,7 @@ class ImportRules {
     return ImportRules(
       typeMap: typeMap ?? this.typeMap,
       payeeRules: payeeRules ?? this.payeeRules,
+      payeeLoanRules: payeeLoanRules ?? this.payeeLoanRules,
       extraKeywords: extraKeywords ?? this.extraKeywords,
       skipPatterns: skipPatterns ?? this.skipPatterns,
       accountRoles: accountRoles ?? this.accountRoles,
@@ -139,6 +160,27 @@ class ImportRules {
     return null;
   }
 
+  /// Adds or replaces the loan a payee's repayments belong to.
+  ImportRules withPayeeLoan(String payee, String loanId) {
+    final key = nameKey(payee);
+    if (key.isEmpty || loanId.isEmpty) return this;
+    final next = [
+      for (final r in payeeLoanRules)
+        if (r.key != key) r,
+      PayeeLoanRule(key: key, payee: payee.trim(), loanId: loanId),
+    ];
+    return copyWith(payeeLoanRules: next);
+  }
+
+  PayeeLoanRule? payeeLoanFor(String? payee) {
+    final key = nameKey(payee);
+    if (key.isEmpty) return null;
+    for (final r in payeeLoanRules) {
+      if (r.key == key) return r;
+    }
+    return null;
+  }
+
   ImportRules withAccountRole(String accountKey, AccountRole role) =>
       copyWith(accountRoles: {...accountRoles, accountKey: role});
 
@@ -154,6 +196,11 @@ class ImportRules {
           for (final r in payeeRules)
             {'key': r.key, 'payee': r.payee, 'categoryId': r.categoryId},
         ],
+        if (payeeLoanRules.isNotEmpty)
+          'payeeLoans': [
+            for (final r in payeeLoanRules)
+              {'key': r.key, 'payee': r.payee, 'loanId': r.loanId},
+          ],
         'extraKeywords': {
           for (final e in extraKeywords.entries)
             if (e.value.isNotEmpty) e.key.id: e.value,
@@ -232,6 +279,22 @@ class ImportRules {
       }
     }
 
+    final loanRules = <PayeeLoanRule>[];
+    final seenLoans = <String>{};
+    final rawLoans = json['payeeLoans'];
+    if (rawLoans is List) {
+      for (final r in rawLoans) {
+        if (r is! Map) continue;
+        final payee = r['payee'];
+        final loanId = r['loanId'];
+        if (payee is! String || loanId is! String || loanId.isEmpty) continue;
+        final key = nameKey(payee);
+        if (key.isEmpty || !seenLoans.add(key)) continue;
+        loanRules
+            .add(PayeeLoanRule(key: key, payee: payee.trim(), loanId: loanId));
+      }
+    }
+
     final extra = <CategoryType, List<String>>{};
     final rawExtra = json['extraKeywords'];
     if (rawExtra is Map) {
@@ -256,6 +319,7 @@ class ImportRules {
     return ImportRules(
       typeMap: typeMap,
       payeeRules: rules,
+      payeeLoanRules: loanRules,
       extraKeywords: extra,
       skipPatterns: json.containsKey('skipPatterns')
           ? strings(json['skipPatterns'])
@@ -296,6 +360,9 @@ class ImportRules {
     );
     for (final r in other.payeeRules) {
       merged = merged.withPayeeRule(r.payee, r.categoryId);
+    }
+    for (final r in other.payeeLoanRules) {
+      merged = merged.withPayeeLoan(r.payee, r.loanId);
     }
     return merged;
   }

@@ -14,6 +14,7 @@ import '../import_review_controller.dart';
 import '../raw_sheet.dart';
 import '../rules/import_rules.dart';
 import '../rules/rules_transfer.dart';
+import '../split_parts.dart';
 import '../statement_loader.dart';
 import '../statement_parser.dart';
 import '../statement_validator.dart';
@@ -335,6 +336,64 @@ class _StatementImportTabState extends State<StatementImportTab>
     if (mounted) _c.reloadRules();
   }
 
+  String _splitLine(ReviewRow r, String Function(double) fmt) {
+    final s = r.split;
+    if (s == null) return '';
+    final bits = <String>[];
+    for (final p in s.parts) {
+      final amount = fmt(p.amountKobo / 100.0);
+      switch (p.kind) {
+        case SplitPartKind.expense:
+          bits.add('${_categoryName(p.categoryId)} $amount');
+        case SplitPartKind.loanPrincipal:
+          bits.add('Loan principal $amount');
+        case SplitPartKind.loanInterest:
+          bits.add('Loan interest $amount');
+      }
+    }
+    var lender = '';
+    if (s.hasLoan && s.loanId != null) {
+      for (final l in _c.loanChoices) {
+        if (l.id == s.loanId) lender = ' (${l.lenderName})';
+      }
+    }
+    return '${s.hasLoan ? 'Loan repayment$lender: ' : ''}${bits.join(' + ')}';
+  }
+
+  Future<void> _openSplit(ReviewRow r, String Function(double) fmt,
+      {required bool loan}) async {
+    final result = await showModalBottomSheet<_SplitResult>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _SplitSheet(
+        row: r,
+        loans: _c.loanChoices,
+        initialLoanId: r.split?.loanId ?? _c.suggestedLoanId(r),
+        loanShortcut: loan,
+        fmt: fmt,
+        categoryName: _categoryName,
+        pickCategory: (current) async {
+          final pick = await _pickCategory(
+              title: 'Category for this part', current: current);
+          return pick?.categoryId;
+        },
+      ),
+    );
+    if (result == null || !mounted) return;
+    final split = result.split;
+    if (split == null) {
+      _c.clearSplit(r.id);
+      return;
+    }
+    _c.setSplit(r, split);
+    final payee = r.payee;
+    final loanId = split.loanId;
+    if (result.remember && payee != null && loanId != null) {
+      final ok = await _c.rememberPayeeLoan(payee, loanId);
+      if (!ok && mounted) _snack(_notSavedText, error: true);
+    }
+  }
+
   Future<void> _openRow(
       ReviewRow r, String Function(double) fmt, DateFormat dayFmt) async {
     await showModalBottomSheet<void>(
@@ -374,7 +433,10 @@ class _StatementImportTabState extends State<StatementImportTab>
                   Text('Unticked: ${r.skipLabel}'),
                 ],
                 const SizedBox(height: 12),
-                Text('Category: ${_categoryName(r.categoryId)}'),
+                if (r.split != null)
+                  Text('Split: ${_splitLine(r, fmt)}')
+                else
+                  Text('Category: ${_categoryName(r.categoryId)}'),
                 const SizedBox(height: 12),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
@@ -385,14 +447,45 @@ class _StatementImportTabState extends State<StatementImportTab>
                     _c.toggleRow(r.id, v);
                   },
                 ),
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    await _changeCategory(r);
-                  },
-                  icon: const Icon(Icons.category_outlined),
-                  label: const Text('Change category'),
-                ),
+                if (r.split == null)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      await _changeCategory(r);
+                    },
+                    icon: const Icon(Icons.category_outlined),
+                    label: const Text('Change category'),
+                  ),
+                if (r.type == ReviewRowType.spending && !r.alreadyPosted) ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      await _openSplit(r, fmt, loan: false);
+                    },
+                    icon: const Icon(Icons.call_split),
+                    label: Text(r.split == null ? 'Split\u2026' : 'Edit the split\u2026'),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      await _openSplit(r, fmt, loan: true);
+                    },
+                    icon: const Icon(Icons.account_balance_outlined),
+                    label: const Text('Loan repayment\u2026'),
+                  ),
+                  if (r.split != null) ...[
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _c.clearSplit(r.id);
+                      },
+                      child: const Text('Remove the split'),
+                    ),
+                  ],
+                ],
                 if (r.payee != null && !r.ownerTransfer) ...[
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
@@ -418,15 +511,17 @@ class _StatementImportTabState extends State<StatementImportTab>
 
   Future<void> _undo(ImportBatch b, String Function(double) fmt) async {
     final n = b.expenseIds.length;
+    final m = b.loanRepaymentIds.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Undo this import?'),
         content: Text(
-          'This voids the $n ${n == 1 ? 'expense' : 'expenses'} '
+          'This voids ${_recordsText(n, m)} '
           '(${fmt(b.total)}) posted from ${b.fileName}. They stay in the '
-          'Expenses list, struck through, and the statement rows can be '
-          'imported again.',
+          'Expenses list and the Loans section, struck through, and the '
+          'statement rows can be imported again. A loan balance goes back up '
+          'by the principal that was repaid.',
         ),
         actions: [
           TextButton(
@@ -450,9 +545,17 @@ class _StatementImportTabState extends State<StatementImportTab>
       _snack(r.error ?? 'The import could not be undone.', error: true);
       return;
     }
-    final rest = n - r.count;
-    _snack('Undone: ${r.count} ${r.count == 1 ? 'expense' : 'expenses'} voided'
+    final rest = (n + m) - (r.count + r.repaymentCount);
+    _snack('Undone: ${_recordsText(r.count, r.repaymentCount)} voided'
         '${rest > 0 ? ' ($rest were already voided)' : ''}.');
+  }
+
+  String _recordsText(int expenses, int repayments) {
+    final e = '$expenses ${expenses == 1 ? 'expense' : 'expenses'}';
+    final l = '$repayments loan ${repayments == 1 ? 'repayment' : 'repayments'}';
+    if (repayments == 0) return e;
+    if (expenses == 0) return l;
+    return '$e and $l';
   }
 
   List<Widget> _batchCards(BuildContext context) {
@@ -472,8 +575,8 @@ class _StatementImportTabState extends State<StatementImportTab>
               Text('Earlier imports', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Undo voids every expense an import posted. Nothing is '
-                'deleted.',
+                'Undo voids every expense and loan repayment an import posted. '
+                'Nothing is deleted.',
                 style: theme.textTheme.bodySmall,
               ),
               for (final b in batches)
@@ -484,8 +587,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
                     '${when.format(b.postedAt)} \u00B7 '
-                    '${b.expenseIds.length} '
-                    '${b.expenseIds.length == 1 ? 'expense' : 'expenses'} '
+                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length)} '
                     '\u00B7 ${fmt(b.total)}'
                     '${b.undone ? ' \u00B7 Undone' : ''}',
                   ),
@@ -527,13 +629,24 @@ class _StatementImportTabState extends State<StatementImportTab>
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           title: Text(
-              'Post ${s.selectedRows} ${s.selectedRows == 1 ? 'expense' : 'expenses'}?'),
+              'Post ${s.selectedRows} ${s.selectedRows == 1 ? 'row' : 'rows'}?'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${fmt(s.selectedTotal)} will be saved as expenses.'),
+                if (s.repaymentRows == 0)
+                  Text('${fmt(s.selectedTotal)} will be saved as expenses.')
+                else ...[
+                  Text('${fmt(s.selectedTotal - s.repaymentTotal)} will be '
+                      'saved as expenses.'),
+                  const SizedBox(height: 4),
+                  Text('${fmt(s.repaymentTotal)} will be saved as '
+                      '${s.repaymentRows} loan '
+                      '${s.repaymentRows == 1 ? 'repayment' : 'repayments'}: '
+                      'the principal lowers the loan, and the interest is a '
+                      'finance cost. No expense is made for the loan part.'),
+                ],
                 if (s.softFlaggedRows > 0) ...[
                   const SizedBox(height: 12),
                   Text(
@@ -597,10 +710,10 @@ class _StatementImportTabState extends State<StatementImportTab>
       _snack(result.error ?? 'The expenses could not be posted.', error: true);
       return;
     }
-    final noun = result.count == 1 ? 'expense' : 'expenses';
-    final done = 'Posted ${result.count} $noun (${fmt(result.total)}). '
-        'They are on the Expenses tab. You can undo this import from the '
-        'start screen.';
+    final what = _recordsText(result.expenseCount, result.repaymentCount);
+    final done = 'Posted ${result.count} '
+        '${result.count == 1 ? 'row' : 'rows'} (${fmt(result.total)}) as '
+        '$what. You can undo this import from the start screen.';
     _snack(
       result.historySaved
           ? done
@@ -1028,13 +1141,15 @@ class _StatementImportTabState extends State<StatementImportTab>
               if (v == 'tick') _c.setGroupSelected(g, true);
               if (v == 'move') _moveGroup(g);
             },
-            itemBuilder: (_) => const [
-              PopupMenuItem<String>(
+            itemBuilder: (_) => [
+              const PopupMenuItem<String>(
                   value: 'skip', child: Text('Untick all in this group')),
-              PopupMenuItem<String>(
+              const PopupMenuItem<String>(
                   value: 'tick', child: Text('Tick all in this group')),
-              PopupMenuItem<String>(
-                  value: 'move', child: Text('Move all to another category')),
+              if (!g.isSplitGroup)
+                const PopupMenuItem<String>(
+                    value: 'move',
+                    child: Text('Move all to another category')),
             ],
           ),
         ],
@@ -1048,7 +1163,11 @@ class _StatementImportTabState extends State<StatementImportTab>
     final dim = !r.selected;
     final dimStyle = dim ? TextStyle(color: theme.disabledColor) : null;
     return ListTile(
-      tileColor: r.flagged ? theme.colorScheme.tertiaryContainer : null,
+      tileColor: r.blockPost
+          ? theme.colorScheme.errorContainer
+          : r.flagged
+              ? theme.colorScheme.tertiaryContainer
+              : null,
       contentPadding: const EdgeInsets.only(left: 4, right: 12),
       leading: Checkbox(
         value: r.selected,
@@ -1062,11 +1181,16 @@ class _StatementImportTabState extends State<StatementImportTab>
           if (r.subtitle != null && r.subtitle!.isNotEmpty)
             Text(r.subtitle!, maxLines: 2, overflow: TextOverflow.ellipsis),
           Text('${dayFmt.format(r.date)} \u00B7 row ${r.sourceRow}'),
+          if (r.split != null)
+            Text(_splitLine(r, fmt),
+                maxLines: 3, overflow: TextOverflow.ellipsis),
           if (r.flagReason != null)
             Text(
               'Check: ${r.flagReason}',
               style: TextStyle(
-                color: theme.colorScheme.onTertiaryContainer,
+                color: r.blockPost
+                    ? theme.colorScheme.onErrorContainer
+                    : theme.colorScheme.onTertiaryContainer,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1306,6 +1430,361 @@ class _AccountDialogState extends State<_AccountDialog> {
         ),
         FilledButton(onPressed: _submit, child: const Text('Continue')),
       ],
+    );
+  }
+}
+
+/// What the split sheet hands back: a split, or null to take the split off.
+class _SplitResult {
+  final RowSplit? split;
+  final bool remember;
+
+  const _SplitResult(this.split, this.remember);
+}
+
+class _PartEdit {
+  SplitPartKind kind;
+  String? categoryId;
+  final TextEditingController amount;
+
+  _PartEdit(this.kind, this.categoryId, String text)
+      : amount = TextEditingController(text: text);
+}
+
+/// Splits one statement debit into parts: expense categories, loan principal
+/// and loan interest. Shows what is still unassigned as the user types.
+class _SplitSheet extends StatefulWidget {
+  final ReviewRow row;
+  final List<LoanChoice> loans;
+  final String? initialLoanId;
+
+  /// Starts a loan repayment: a principal part and an interest part, where
+  /// the interest is the debit minus the principal.
+  final bool loanShortcut;
+  final String Function(double) fmt;
+  final String Function(String? categoryId) categoryName;
+  final Future<String?> Function(String? current) pickCategory;
+
+  const _SplitSheet({
+    required this.row,
+    required this.loans,
+    required this.initialLoanId,
+    required this.loanShortcut,
+    required this.fmt,
+    required this.categoryName,
+    required this.pickCategory,
+  });
+
+  @override
+  State<_SplitSheet> createState() => _SplitSheetState();
+}
+
+class _SplitSheetState extends State<_SplitSheet> {
+  final List<_PartEdit> _parts = [];
+  String? _loanId;
+  bool _remember = true;
+  bool _autoInterest = false;
+
+  int get _debit => (widget.row.amount * 100).round();
+
+  static String _text(int kobo) => (kobo / 100.0).toStringAsFixed(2);
+
+  static int _koboOf(String text) {
+    final v = double.tryParse(text.replaceAll(',', '').trim());
+    if (v == null || v.isNaN || v.isInfinite || v < 0) return 0;
+    return (v * 100).round();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _loanId = widget.initialLoanId;
+    final initial = widget.row.split;
+    if (initial != null) {
+      for (final p in initial.parts) {
+        _parts.add(_PartEdit(p.kind, p.categoryId, _text(p.amountKobo)));
+      }
+    } else if (widget.loanShortcut) {
+      _parts.add(_PartEdit(SplitPartKind.loanPrincipal, null, ''));
+      _parts.add(_PartEdit(SplitPartKind.loanInterest, null, _text(_debit)));
+      _autoInterest = true;
+    } else {
+      _parts.add(
+          _PartEdit(SplitPartKind.expense, widget.row.categoryId, _text(_debit)));
+      _parts.add(_PartEdit(SplitPartKind.expense, null, ''));
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final p in _parts) {
+      p.amount.dispose();
+    }
+    super.dispose();
+  }
+
+  int get _assigned {
+    var sum = 0;
+    for (final p in _parts) {
+      sum += _koboOf(p.amount.text);
+    }
+    return sum;
+  }
+
+  bool get _hasLoanPart => _parts.any(
+      (p) => p.kind != SplitPartKind.expense && _koboOf(p.amount.text) > 0);
+
+  void _afterAmountEdit(_PartEdit edited) {
+    if (edited.kind == SplitPartKind.loanInterest) _autoInterest = false;
+    if (_autoInterest) {
+      var principal = 0;
+      for (final p in _parts) {
+        if (p.kind == SplitPartKind.loanPrincipal) {
+          principal += _koboOf(p.amount.text);
+        }
+      }
+      final rest = _debit - principal;
+      for (final p in _parts) {
+        if (p.kind == SplitPartKind.loanInterest) {
+          p.amount.text = rest > 0 ? _text(rest) : '';
+        }
+      }
+    }
+    setState(() {});
+  }
+
+  void _useTheRest() {
+    final rest = _debit - _assigned;
+    if (rest <= 0 || _parts.isEmpty) return;
+    final last = _parts.last;
+    last.amount.text = _text(_koboOf(last.amount.text) + rest);
+    setState(() {});
+  }
+
+  Future<void> _chooseCategory(_PartEdit p) async {
+    final id = await widget.pickCategory(p.categoryId);
+    if (id == null || !mounted) return;
+    setState(() => p.categoryId = id);
+  }
+
+  RowSplit _build() {
+    return RowSplit(
+      parts: [
+        for (final p in _parts)
+          if (_koboOf(p.amount.text) > 0)
+            switch (p.kind) {
+              SplitPartKind.expense =>
+                SplitPart.expense(p.categoryId, _koboOf(p.amount.text)),
+              SplitPartKind.loanPrincipal =>
+                SplitPart.principal(_koboOf(p.amount.text)),
+              SplitPartKind.loanInterest =>
+                SplitPart.interest(_koboOf(p.amount.text)),
+            },
+      ],
+      loanId: _loanId,
+    ).normalized();
+  }
+
+  String _lenderType(String t) =>
+      t.isEmpty ? t : '${t[0].toUpperCase()}${t.substring(1)}';
+
+  Widget _partCard(BuildContext context, int i) {
+    final p = _parts[i];
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final k in SplitPartKind.values)
+                        ChoiceChip(
+                          label: Text(switch (k) {
+                            SplitPartKind.expense => 'Expense',
+                            SplitPartKind.loanPrincipal => 'Loan principal',
+                            SplitPartKind.loanInterest => 'Loan interest',
+                          }),
+                          selected: p.kind == k,
+                          onSelected: (_) => setState(() => p.kind = k),
+                        ),
+                    ],
+                  ),
+                ),
+                if (_parts.length > 1)
+                  IconButton(
+                    tooltip: 'Remove this part',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(() {
+                      _parts.removeAt(i).amount.dispose();
+                    }),
+                  ),
+              ],
+            ),
+            if (p.kind == SplitPartKind.expense) ...[
+              const SizedBox(height: 8),
+              OutlinedButton(
+                onPressed: () => _chooseCategory(p),
+                child: Text(
+                  p.categoryId == null
+                      ? 'Choose a category'
+                      : widget.categoryName(p.categoryId),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            TextField(
+              controller: p.amount,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Amount',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => _afterAmountEdit(p),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _loanSection(BuildContext context) {
+    final theme = Theme.of(context);
+    if (widget.loans.isEmpty) {
+      return Text(
+        'Add the loan in the Loans section first. The import never creates '
+        'a loan.',
+        style: TextStyle(
+            color: theme.colorScheme.error, fontWeight: FontWeight.w600),
+      );
+    }
+    final day = DateFormat('d MMM yyyy');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Which loan is this repayment for?',
+            style: theme.textTheme.labelLarge),
+        for (final l in widget.loans)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(l.id == _loanId
+                ? Icons.radio_button_checked
+                : Icons.radio_button_unchecked),
+            title: Text('${l.lenderName} (${_lenderType(l.lenderType)})'),
+            subtitle: Text(
+              'Received ${day.format(l.dateReceived)}\n'
+              'Original ${widget.fmt(l.principalKobo / 100.0)} \u00B7 '
+              'Still owed ${widget.fmt(l.outstandingKobo / 100.0)}',
+            ),
+            isThreeLine: true,
+            onTap: () => setState(() => _loanId = l.id),
+          ),
+        if (widget.row.payee != null && _loanId != null)
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            value: _remember,
+            title: Text('Remember this loan for ${widget.row.payee}'),
+            onChanged: (v) => setState(() => _remember = v ?? false),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final rest = _debit - _assigned;
+    final balanced = rest == 0;
+    final canApply = _build().parts.isNotEmpty;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Split ${widget.row.title}',
+                  style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text('Statement debit: ${widget.fmt(widget.row.amount)}'),
+              const SizedBox(height: 12),
+              for (var i = 0; i < _parts.length; i++) _partCard(context, i),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() =>
+                      _parts.add(_PartEdit(SplitPartKind.expense, null, ''))),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add a part'),
+                ),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      balanced
+                          ? 'Everything is assigned.'
+                          : rest > 0
+                              ? 'Left to assign: ${widget.fmt(rest / 100.0)}'
+                              : 'Too much by ${widget.fmt(-rest / 100.0)}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: balanced ? null : theme.colorScheme.error,
+                      ),
+                    ),
+                  ),
+                  if (rest > 0)
+                    TextButton(
+                      onPressed: _useTheRest,
+                      child: const Text('Put the rest in the last part'),
+                    ),
+                ],
+              ),
+              if (_hasLoanPart) ...[
+                const Divider(),
+                _loanSection(context),
+              ],
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                  if (widget.row.split != null)
+                    TextButton(
+                      onPressed: () =>
+                          Navigator.of(context).pop(const _SplitResult(null, false)),
+                      child: const Text('Remove split'),
+                    ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: canApply
+                        ? () {
+                            final split = _build();
+                            Navigator.of(context).pop(_SplitResult(
+                                split, _remember && split.loanId != null));
+                          }
+                        : null,
+                    child: const Text('Apply'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

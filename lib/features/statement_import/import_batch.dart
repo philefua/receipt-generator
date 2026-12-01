@@ -13,6 +13,9 @@ class ImportBatch {
 
   /// Ids of the expenses this import saved.
   final List<String> expenseIds;
+
+  /// Ids of the loan repayments this import saved (empty for older imports).
+  final List<String> loanRepaymentIds;
   final double total;
 
   /// Set once the import was undone (its expenses voided).
@@ -24,6 +27,7 @@ class ImportBatch {
     required this.fileName,
     required this.accountKey,
     required this.expenseIds,
+    this.loanRepaymentIds = const [],
     required this.total,
     this.undoneAt,
   });
@@ -38,6 +42,7 @@ class ImportBatch {
         fileName: fileName,
         accountKey: accountKey,
         expenseIds: expenseIds,
+        loanRepaymentIds: loanRepaymentIds,
         total: total,
         undoneAt: at,
       );
@@ -48,6 +53,7 @@ class ImportBatch {
         'fileName': fileName,
         'accountKey': accountKey,
         'expenseIds': expenseIds,
+        if (loanRepaymentIds.isNotEmpty) 'loanRepaymentIds': loanRepaymentIds,
         'total': total,
         if (undoneAt != null) 'undoneAt': undoneAt!.toIso8601String(),
       });
@@ -65,6 +71,7 @@ class ImportBatch {
       final total = j['total'];
       if (id is! String || id.isEmpty || at == null) return null;
       if (ids is! List || total is! num) return null;
+      final repayIds = j['loanRepaymentIds'];
       final undone = j['undoneAt'];
       return ImportBatch(
         id: id,
@@ -74,6 +81,11 @@ class ImportBatch {
         expenseIds: [
           for (final e in ids)
             if (e is String) e,
+        ],
+        loanRepaymentIds: [
+          if (repayIds is List)
+            for (final e in repayIds)
+              if (e is String) e,
         ],
         total: total.toDouble(),
         undoneAt: undone is String ? DateTime.tryParse(undone) : null,

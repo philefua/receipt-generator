@@ -32,6 +32,41 @@ class LoanTotals {
   const LoanTotals({required this.activeCount, required this.outstandingMinor});
 }
 
+/// One repayment to be saved as part of a batch, such as a bank statement
+/// import.
+class RepaymentDraft {
+  final String loanId;
+  final DateTime date;
+  final double principalAmount;
+  final double interestAmount;
+  final String note;
+
+  const RepaymentDraft({
+    required this.loanId,
+    required this.date,
+    this.principalAmount = 0,
+    this.interestAmount = 0,
+    this.note = '',
+  });
+}
+
+/// The outcome of [LoanRepository.addRepaymentsBatch].
+class RepaymentBatchResult {
+  /// A message for the user, or null when everything was saved.
+  final String? error;
+
+  /// Ids of the saved repayments, in the same order as the drafts.
+  final List<String> ids;
+
+  const RepaymentBatchResult.failed(String message)
+      : error = message,
+        ids = const [];
+
+  const RepaymentBatchResult.saved(this.ids) : error = null;
+
+  bool get ok => error == null;
+}
+
 /// Reads and writes loans and repayments. Uses only the `hive` package.
 /// Rules enforced here (not only in the screens):
 ///  - no edit and no delete after save; the only change is voiding
@@ -258,6 +293,108 @@ class LoanRepository {
       ),
     );
     return null;
+  }
+
+  /// Checks several repayments without saving anything. Each is checked by
+  /// the same rules as [addRepayment], and principal is counted across the
+  /// batch: two repayments on one loan together cannot exceed what is owed.
+  /// Returns a message naming the first problem, or null when all are fine.
+  String? checkRepaymentsBatch(
+    List<RepaymentDraft> drafts, {
+    required String paymentMethod,
+    DateTime? now,
+  }) {
+    final lb = loanBox;
+    final tb = transactionBox;
+    if (lb == null || tb == null) {
+      return 'Loans are not available on this device.';
+    }
+    if (drafts.isEmpty) return 'There is nothing to post.';
+    final clock = now ?? DateTime.now();
+
+    final specs = _allRepaymentSpecs();
+    final order = [for (var i = 0; i < drafts.length; i++) i]..sort((a, b) {
+        final c = drafts[a].date.compareTo(drafts[b].date);
+        return c != 0 ? c : a.compareTo(b);
+      });
+    for (final i in order) {
+      final d = drafts[i];
+      final loan = lb.get(d.loanId);
+      if (loan == null) return 'Nothing was posted. A loan was not found.';
+      final who = loan.lenderName;
+      if (d.principalAmount.isNaN ||
+          d.principalAmount.isInfinite ||
+          d.interestAmount.isNaN ||
+          d.interestAmount.isInfinite) {
+        return 'Nothing was posted. Loan from $who: enter valid amounts.';
+      }
+      final principal = BalanceMath.toMinor(d.principalAmount);
+      final interest = BalanceMath.toMinor(d.interestAmount);
+      final problem = LoanMath.validateRepayment(
+        loanVoided: loan.voidedAt != null,
+        outstandingMinor: LoanMath.outstanding(loanSpec(loan), specs),
+        principalMinor: principal,
+        interestMinor: interest,
+        date: d.date,
+        loanDate: loan.dateReceived,
+        today: clock,
+        paymentMethod: paymentMethod,
+      );
+      if (problem != null) return 'Nothing was posted. Loan from $who: $problem';
+      specs.add(RepaymentSpec(
+        loanId: loan.id,
+        date: d.date,
+        principalMinor: principal,
+        interestMinor: interest,
+      ));
+    }
+    return null;
+  }
+
+  /// Saves several repayments at once, all or none: every draft is checked
+  /// first (see [checkRepaymentsBatch]) and nothing is saved when one fails.
+  Future<RepaymentBatchResult> addRepaymentsBatch(
+    List<RepaymentDraft> drafts, {
+    required String paymentMethod,
+    DateTime? now,
+  }) async {
+    final tb = transactionBox;
+    final problem =
+        checkRepaymentsBatch(drafts, paymentMethod: paymentMethod, now: now);
+    if (problem != null) return RepaymentBatchResult.failed(problem);
+    if (tb == null) {
+      return const RepaymentBatchResult.failed(
+          'Loans are not available on this device.');
+    }
+
+    final clock = now ?? DateTime.now();
+    var stamp = clock.microsecondsSinceEpoch;
+    final built = <LoanTransaction>[];
+    for (final d in drafts) {
+      while (tb.containsKey('lt_$stamp') ||
+          built.any((t) => t.id == 'lt_$stamp')) {
+        stamp++;
+      }
+      final id = 'lt_$stamp';
+      stamp++;
+      built.add(LoanTransaction(
+        id: id,
+        loanId: d.loanId,
+        date: dateOnly(d.date),
+        principalAmount: double.parse(d.principalAmount.toStringAsFixed(2)),
+        interestAmount: double.parse(d.interestAmount.toStringAsFixed(2)),
+        paymentMethod: paymentMethod.trim(),
+        note: d.note.trim(),
+        createdAt: clock,
+      ));
+    }
+    try {
+      await tb.putAll({for (final t in built) t.id: t});
+    } catch (_) {
+      return const RepaymentBatchResult.failed(
+          'Nothing was posted. The repayments could not be saved on this device.');
+    }
+    return RepaymentBatchResult.saved([for (final t in built) t.id]);
   }
 
   /// Voids a loan. Refused while it still has repayments that are not voided.
