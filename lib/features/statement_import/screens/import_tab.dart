@@ -435,6 +435,10 @@ class _StatementImportTabState extends State<StatementImportTab>
                 const SizedBox(height: 12),
                 if (r.split != null)
                   Text('Split: ${_splitLine(r, fmt)}')
+                else if (r.pettyCash)
+                  const Text(
+                      'Cash withdrawal into petty cash. It adds to the float, '
+                      'makes no expense and does not change profit.')
                 else
                   Text('Category: ${_categoryName(r.categoryId)}'),
                 const SizedBox(height: 12),
@@ -447,7 +451,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                     _c.toggleRow(r.id, v);
                   },
                 ),
-                if (r.split == null)
+                if (r.split == null && !r.pettyCash)
                   OutlinedButton.icon(
                     onPressed: () async {
                       Navigator.of(ctx).pop();
@@ -475,6 +479,24 @@ class _StatementImportTabState extends State<StatementImportTab>
                     icon: const Icon(Icons.account_balance_outlined),
                     label: const Text('Loan repayment\u2026'),
                   ),
+                  const SizedBox(height: 8),
+                  if (!r.pettyCash)
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _c.setPettyCash(r, true);
+                      },
+                      icon: const Icon(Icons.savings_outlined),
+                      label: const Text('Cash withdrawal (petty cash)'),
+                    )
+                  else
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _c.setPettyCash(r, false);
+                      },
+                      child: const Text('Treat as an expense again'),
+                    ),
                   if (r.split != null) ...[
                     const SizedBox(height: 8),
                     TextButton(
@@ -512,16 +534,18 @@ class _StatementImportTabState extends State<StatementImportTab>
   Future<void> _undo(ImportBatch b, String Function(double) fmt) async {
     final n = b.expenseIds.length;
     final m = b.loanRepaymentIds.length;
+    final k = b.pettyCashIds.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Undo this import?'),
         content: Text(
-          'This voids ${_recordsText(n, m)} '
+          'This voids ${_recordsText(n, m, topUps: k)} '
           '(${fmt(b.total)}) posted from ${b.fileName}. They stay in the '
-          'Expenses list and the Loans section, struck through, and the '
-          'statement rows can be imported again. A loan balance goes back up '
-          'by the principal that was repaid.',
+          'Expenses list, the Loans section and the petty cash history, '
+          'struck through, and the statement rows can be imported again. A '
+          'loan balance goes back up by the principal that was repaid'
+          '${k > 0 ? ', and the petty cash float goes back down by the cash that was added' : ''}.',
         ),
         actions: [
           TextButton(
@@ -545,17 +569,22 @@ class _StatementImportTabState extends State<StatementImportTab>
       _snack(r.error ?? 'The import could not be undone.', error: true);
       return;
     }
-    final rest = (n + m) - (r.count + r.repaymentCount);
-    _snack('Undone: ${_recordsText(r.count, r.repaymentCount)} voided'
+    final rest = (n + m + k) - (r.count + r.repaymentCount + r.topUpCount);
+    _snack('Undone: ${_recordsText(r.count, r.repaymentCount, topUps: r.topUpCount)} voided'
         '${rest > 0 ? ' ($rest were already voided)' : ''}.');
   }
 
-  String _recordsText(int expenses, int repayments) {
-    final e = '$expenses ${expenses == 1 ? 'expense' : 'expenses'}';
-    final l = '$repayments loan ${repayments == 1 ? 'repayment' : 'repayments'}';
-    if (repayments == 0) return e;
-    if (expenses == 0) return l;
-    return '$e and $l';
+  String _recordsText(int expenses, int repayments, {int topUps = 0}) {
+    final parts = <String>[
+      if (expenses > 0 || (repayments == 0 && topUps == 0))
+        '$expenses ${expenses == 1 ? 'expense' : 'expenses'}',
+      if (repayments > 0)
+        '$repayments loan ${repayments == 1 ? 'repayment' : 'repayments'}',
+      if (topUps > 0)
+        '$topUps petty cash ${topUps == 1 ? 'top-up' : 'top-ups'}',
+    ];
+    if (parts.length <= 2) return parts.join(' and ');
+    return '${parts.sublist(0, parts.length - 1).join(', ')} and ${parts.last}';
   }
 
   List<Widget> _batchCards(BuildContext context) {
@@ -575,8 +604,8 @@ class _StatementImportTabState extends State<StatementImportTab>
               Text('Earlier imports', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Undo voids every expense and loan repayment an import posted. '
-                'Nothing is deleted.',
+                'Undo voids every expense, loan repayment and petty cash top-up '
+                'an import posted. Nothing is deleted.',
                 style: theme.textTheme.bodySmall,
               ),
               for (final b in batches)
@@ -587,7 +616,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
                     '${when.format(b.postedAt)} \u00B7 '
-                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length)} '
+                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length, topUps: b.pettyCashIds.length)} '
                     '\u00B7 ${fmt(b.total)}'
                     '${b.undone ? ' \u00B7 Undone' : ''}',
                   ),
@@ -615,6 +644,7 @@ class _StatementImportTabState extends State<StatementImportTab>
     }
 
     final s = _c.summary;
+    final expensePart = s.selectedTotal - s.repaymentTotal - s.pettyCashTotal;
     final failedChecks = _c.validation?.hasErrors ?? false;
     final remembered = _c.rememberedPaidFrom;
     var selected = (remembered != null && options.contains(remembered))
@@ -635,17 +665,26 @@ class _StatementImportTabState extends State<StatementImportTab>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (s.repaymentRows == 0)
+                if (s.repaymentRows == 0 && s.pettyCashRows == 0)
                   Text('${fmt(s.selectedTotal)} will be saved as expenses.')
                 else ...[
-                  Text('${fmt(s.selectedTotal - s.repaymentTotal)} will be '
-                      'saved as expenses.'),
-                  const SizedBox(height: 4),
-                  Text('${fmt(s.repaymentTotal)} will be saved as '
-                      '${s.repaymentRows} loan '
-                      '${s.repaymentRows == 1 ? 'repayment' : 'repayments'}: '
-                      'the principal lowers the loan, and the interest is a '
-                      'finance cost. No expense is made for the loan part.'),
+                  if (expensePart > 0.004)
+                    Text('${fmt(expensePart)} will be saved as expenses.'),
+                  if (s.repaymentRows > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('${fmt(s.repaymentTotal)} will be saved as '
+                        '${s.repaymentRows} loan '
+                        '${s.repaymentRows == 1 ? 'repayment' : 'repayments'}: '
+                        'the principal lowers the loan, and the interest is a '
+                        'finance cost. No expense is made for the loan part.'),
+                  ],
+                  if (s.pettyCashRows > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('${fmt(s.pettyCashTotal)} will be added to petty cash '
+                        'from ${s.pettyCashRows} cash '
+                        '${s.pettyCashRows == 1 ? 'withdrawal' : 'withdrawals'}. '
+                        'No expense is made, and profit does not change.'),
+                  ],
                 ],
                 if (s.softFlaggedRows > 0) ...[
                   const SizedBox(height: 12),
@@ -710,7 +749,8 @@ class _StatementImportTabState extends State<StatementImportTab>
       _snack(result.error ?? 'The expenses could not be posted.', error: true);
       return;
     }
-    final what = _recordsText(result.expenseCount, result.repaymentCount);
+    final what = _recordsText(result.expenseCount, result.repaymentCount,
+        topUps: result.topUpCount);
     final done = 'Posted ${result.count} '
         '${result.count == 1 ? 'row' : 'rows'} (${fmt(result.total)}) as '
         '$what. You can undo this import from the start screen.';
@@ -1146,7 +1186,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                   value: 'skip', child: Text('Untick all in this group')),
               const PopupMenuItem<String>(
                   value: 'tick', child: Text('Tick all in this group')),
-              if (!g.isSplitGroup)
+              if (!g.isSplitGroup && !g.isPettyCashGroup)
                 const PopupMenuItem<String>(
                     value: 'move',
                     child: Text('Move all to another category')),
@@ -1184,6 +1224,8 @@ class _StatementImportTabState extends State<StatementImportTab>
           if (r.split != null)
             Text(_splitLine(r, fmt),
                 maxLines: 3, overflow: TextOverflow.ellipsis),
+          if (r.pettyCash)
+            const Text('Cash withdrawal into petty cash (not an expense)'),
           if (r.flagReason != null)
             Text(
               'Check: ${r.flagReason}',

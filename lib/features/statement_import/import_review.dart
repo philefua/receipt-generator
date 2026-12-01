@@ -77,6 +77,10 @@ class ReviewRow {
   /// not add up, no loan chosen, principal above what is owed).
   final bool blockPost;
 
+  /// The user marked this debit as a cash withdrawal into petty cash. It posts
+  /// a petty cash top-up and no expense, so it has no category and no split.
+  final bool pettyCash;
+
   const ReviewRow({
     required this.id,
     required this.type,
@@ -97,6 +101,7 @@ class ReviewRow {
     this.alreadyPosted = false,
     this.split,
     this.blockPost = false,
+    this.pettyCash = false,
   });
 
   bool get flagged => flagReason != null;
@@ -125,6 +130,7 @@ class ReviewRow {
         alreadyPosted: alreadyPosted,
         split: split,
         blockPost: block || blockPost,
+        pettyCash: pettyCash,
       );
 }
 
@@ -176,6 +182,11 @@ class ReviewSummary {
   final int repaymentRows;
   final double repaymentTotal;
 
+  /// Ticked lines marked as a cash withdrawal into petty cash, and their
+  /// total. They post a top-up, not an expense.
+  final int pettyCashRows;
+  final double pettyCashTotal;
+
   const ReviewSummary({
     required this.totalRows,
     required this.selectedRows,
@@ -188,6 +199,8 @@ class ReviewSummary {
     this.softFlaggedRows = 0,
     this.repaymentRows = 0,
     this.repaymentTotal = 0,
+    this.pettyCashRows = 0,
+    this.pettyCashTotal = 0,
   });
 }
 
@@ -200,6 +213,8 @@ ReviewSummary summarizeReview(ReviewBuild build) {
   var kobo = 0;
   var repayRows = 0;
   var repayKobo = 0;
+  var pettyRows = 0;
+  var pettyKobo = 0;
   for (final r in build.rows) {
     if (r.selected) {
       selected++;
@@ -208,8 +223,13 @@ ReviewSummary summarizeReview(ReviewBuild build) {
         repayRows++;
         repayKobo += r.split!.loanKobo;
       }
-      final noCategory =
-          !r.isSplit && (r.categoryId == null || r.categoryId!.isEmpty);
+      if (r.pettyCash && !r.alreadyPosted) {
+        pettyRows++;
+        pettyKobo += _kobo(r.amount);
+      }
+      final noCategory = !r.isSplit &&
+          !r.pettyCash &&
+          (r.categoryId == null || r.categoryId!.isEmpty);
       if (r.alreadyPosted || noCategory || r.blockPost) {
         blocking++;
       } else if (r.flagged) {
@@ -231,6 +251,8 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     softFlaggedRows: soft,
     repaymentRows: repayRows,
     repaymentTotal: _money(repayKobo),
+    pettyCashRows: pettyRows,
+    pettyCashTotal: _money(pettyKobo),
   );
 }
 
@@ -243,6 +265,8 @@ class ReviewGroup {
   const ReviewGroup(this.categoryId, this.name, this.rows);
 
   bool get isSplitGroup => categoryId == splitGroupKey;
+
+  bool get isPettyCashGroup => categoryId == pettyCashGroupKey;
 
   int get selectedCount => rows.where((r) => r.selected).length;
 
@@ -258,21 +282,32 @@ class ReviewGroup {
 /// The group key of rows the user split (they have no single category).
 const String splitGroupKey = '\u0000split';
 
+/// The group key of rows marked as a cash withdrawal into petty cash.
+const String pettyCashGroupKey = '\u0000petty';
+
 /// Groups rows by category, sorted by category name. Split rows form one
-/// group of their own, first. Rows with no category come last.
+/// group of their own, first, then cash withdrawals into petty cash. Rows with
+/// no category come last.
 List<ReviewGroup> groupRows(
   List<ReviewRow> rows,
   String Function(String? categoryId) nameOf,
 ) {
   final map = <String?, List<ReviewRow>>{};
   for (final r in rows) {
-    map.putIfAbsent(r.isSplit ? splitGroupKey : r.categoryId, () => []).add(r);
+    final key = r.isSplit
+        ? splitGroupKey
+        : (r.pettyCash ? pettyCashGroupKey : r.categoryId);
+    map.putIfAbsent(key, () => []).add(r);
   }
   final groups = [
     for (final e in map.entries)
       ReviewGroup(
         e.key,
-        e.key == splitGroupKey ? 'Split rows and loan repayments' : nameOf(e.key),
+        e.key == splitGroupKey
+            ? 'Split rows and loan repayments'
+            : e.key == pettyCashGroupKey
+                ? 'Cash withdrawals (petty cash)'
+                : nameOf(e.key),
         e.value,
       ),
   ];
@@ -281,6 +316,10 @@ List<ReviewGroup> groupRows(
       return b.categoryId == splitGroupKey ? 0 : -1;
     }
     if (b.categoryId == splitGroupKey) return 1;
+    if (a.categoryId == pettyCashGroupKey) {
+      return b.categoryId == pettyCashGroupKey ? 0 : -1;
+    }
+    if (b.categoryId == pettyCashGroupKey) return 1;
     if (a.categoryId == null) return b.categoryId == null ? 0 : 1;
     if (b.categoryId == null) return -1;
     return a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -384,6 +423,7 @@ ReviewBuild buildReview({
   Set<int> alreadyPosted = const {},
   Map<String, RowSplit> splitOverrides = const {},
   List<LoanChoice> loans = const [],
+  Set<String> pettyCashRows = const {},
 }) {
   bool usable(String? id) =>
       id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
@@ -416,11 +456,14 @@ ReviewBuild buildReview({
       final posted = alreadyPosted.contains(t.index);
       final selected = selectionOverrides[id] ?? (!decision.skipped && !posted);
 
-      final split = splitOverrides[id]?.normalized();
+      // A cash withdrawal into petty cash is never split, and an already
+      // posted row can no longer be marked.
+      final petty = pettyCashRows.contains(id) && !posted;
+      final split = petty ? null : splitOverrides[id]?.normalized();
       String? flag;
       if (selected) {
         if (posted) flag = _alreadyPostedFlag;
-        if (split == null) {
+        if (split == null && !petty) {
           flag ??= changed ? null : _decisionFlag(decision, categoryId);
         }
         flag ??= issueByRow[t.sourceRow];
@@ -454,8 +497,8 @@ ReviewBuild buildReview({
         amount: t.debit,
         sourceRow: t.sourceRow,
         payee: (payee != null && payee.isNotEmpty) ? payee : null,
-        categoryId: split != null ? null : categoryId,
-        categoryChanged: split != null ? false : changed,
+        categoryId: (split != null || petty) ? null : categoryId,
+        categoryChanged: (split != null || petty) ? false : changed,
         selected: selected,
         skipLabel: posted
             ? 'Already posted'
@@ -466,6 +509,7 @@ ReviewBuild buildReview({
         alreadyPosted: posted,
         split: split,
         blockPost: blockPost,
+        pettyCash: petty,
       );
       rows.add(row);
       byTxn[t] = row;

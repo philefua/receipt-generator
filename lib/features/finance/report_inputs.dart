@@ -106,6 +106,20 @@ class ReportExpense {
   });
 }
 
+/// One petty cash top-up. Voided ones are kept so the engine can skip them
+/// the same way it skips voided expenses.
+class ReportPettyCashTopUp {
+  final DateTime date;
+  final int amountMinor;
+  final bool voided;
+
+  const ReportPettyCashTopUp({
+    required this.date,
+    required this.amountMinor,
+    this.voided = false,
+  });
+}
+
 /// An active (not voided) write-off from "Settle with adjustment".
 class ReportWriteoff {
   final String receiptCode;
@@ -193,6 +207,10 @@ class ReportInput {
   final List<ReportLoan> loans;
   final List<ReportRepayment> repayments;
 
+  /// Petty cash top-ups. They never touch the P&L or the Cashflow; they only
+  /// feed the petty cash balance on the Summary.
+  final List<ReportPettyCashTopUp> pettyCash;
+
   /// The result of matching old typed balance receipts to their sales, from
   /// [LegacyBalanceResolver.resolve].
   final LegacyResolution legacy;
@@ -206,6 +224,7 @@ class ReportInput {
     this.assets = const [],
     this.loans = const [],
     this.repayments = const [],
+    this.pettyCash = const [],
     this.legacy = const LegacyResolution(entries: [], baseOutstanding: {}),
   });
 }

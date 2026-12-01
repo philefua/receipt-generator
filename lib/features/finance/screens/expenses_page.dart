@@ -10,6 +10,7 @@ import '../finance_repository.dart';
 import '../models/expense.dart';
 import '../models/expense_category.dart';
 import '../widgets/expense_form.dart';
+import '../widgets/petty_cash_card.dart';
 import '../../statement_import/screens/import_tab.dart';
 
 /// Manager-only: full expense list with date and category filters, totals,
@@ -145,6 +146,8 @@ class _ManagerExpensesPageState extends State<ManagerExpensesPage>
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
       children: [
+        PettyCashCard(fmt: fmt),
+        const SizedBox(height: 16),
         OutlinedButton.icon(
           onPressed: _pickRange,
           icon: const Icon(Icons.date_range),

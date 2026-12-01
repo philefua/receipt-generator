@@ -1000,6 +1000,10 @@ class _Builder {
     l.put('Outstanding receivables', f: refs.receivables);
     l.put('Asset net book value', f: refs.faCarrying);
     l.put('Loans outstanding', f: refs.loanEnd);
+    if (sm.pettyCashBalanceMinor != null) {
+      l.put('Petty cash balance', minor: sm.pettyCashBalanceMinor,
+          note: 'Top-ups less expenses paid from Cash');
+    }
     l.blank();
 
     if (sm.topCategories.isNotEmpty) {

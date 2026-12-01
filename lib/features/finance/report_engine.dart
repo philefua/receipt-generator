@@ -1,6 +1,7 @@
 import 'depreciation.dart';
 import 'legacy_balance_resolver.dart';
 import 'loan_math.dart';
+import 'petty_cash_math.dart';
 import 'report_data.dart';
 import 'report_inputs.dart';
 import 'report_period.dart';
@@ -492,6 +493,7 @@ class _Builder {
       loansOutstandingMinor: loansOutstanding,
       topCategories: top.take(5).toList(),
       unmatchedCount: input.legacy.needsReviewCount,
+      pettyCashBalanceMinor: _pettyCashBalance(),
     );
 
     final fixedAssets = _buildFixedAssets();
@@ -753,6 +755,30 @@ class _Builder {
       closingStockMinor: closingStock,
       assetNetBookValueMinor: assetNbv,
       loansOutstandingMinor: loansOutstanding,
+    );
+  }
+
+  // ---- petty cash -------------------------------------------------------------
+
+  /// The float at the end of the period: non-voided top-ups minus non-voided
+  /// expenses paid from Cash, both up to the last day of the period. Null when
+  /// no top-up was ever made, so a shop that does not use petty cash sees no
+  /// change. Top-ups never enter the P&L or the Cashflow; the expenses paid
+  /// from Cash are already counted there like any other expense.
+  int? _pettyCashBalance() {
+    final topUps = [
+      for (final t in input.pettyCash)
+        FloatEntry(date: t.date, amountMinor: t.amountMinor, voided: t.voided),
+    ];
+    if (!pettyCashStarted(topUps)) return null;
+    return floatBalanceMinor(
+      topUps: topUps,
+      cashExpenses: [
+        for (final x in input.expenses)
+          if (drawsOnPettyCash(x.paidFrom))
+            FloatEntry(date: x.date, amountMinor: x.amountMinor, voided: x.voided),
+      ],
+      asOf: period.to,
     );
   }
 
