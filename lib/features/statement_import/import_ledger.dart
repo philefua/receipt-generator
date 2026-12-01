@@ -6,6 +6,7 @@ import 'package:hive/hive.dart';
 
 import '../finance/expense_repository.dart';
 import '../finance/finance_boxes.dart';
+import '../finance/loan_repository.dart';
 import 'import_batch.dart';
 import 'models/parsed_txn.dart';
 
@@ -17,11 +18,13 @@ String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
 /// Every posted row is stored under a fingerprint (a hash, so a key is always
 /// plain ASCII and short, whatever the account is called) and, when the bank
 /// printed a reference, under a second key made from the reference and the
-/// amount. The value is the id of the expense that was created.
+/// amount. The value is the id of the record that was created, or several ids
+/// joined by commas when one debit was split into several records (expenses
+/// `exp_...` and a loan repayment `lt_...`).
 ///
-/// A row counts as "already posted" only while that expense still exists and
-/// is not voided. Voiding an expense therefore frees the statement row to be
-/// imported again.
+/// A row counts as "already posted" while at least one of its records still
+/// exists and is not voided. Voiding all of them frees the statement row to
+/// be imported again.
 ///
 /// Lives in the `import_ledger_box` Hive box (no adapter), which is part of
 /// every backup. Nothing here throws: a box that is not open simply finds
@@ -29,17 +32,32 @@ String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
 class ImportLedger {
   ImportLedger({
     @visibleForTesting Box<dynamic>? box,
-    @visibleForTesting bool Function(String expenseId)? isLive,
+    @visibleForTesting bool Function(String recordId)? isLive,
   })  : _boxOverride = box,
-        _isLive = isLive ?? _expenseIsLive;
+        _isLive = isLive ?? _recordIsLive;
 
   final Box<dynamic>? _boxOverride;
-  final bool Function(String expenseId) _isLive;
+  final bool Function(String recordId) _isLive;
 
-  static bool _expenseIsLive(String expenseId) {
-    final e = ExpenseRepository.instance.box?.get(expenseId);
+  /// Ids of the loan repayments start with this.
+  static const String loanRepaymentPrefix = 'lt_';
+
+  static bool _recordIsLive(String id) {
+    if (id.startsWith(loanRepaymentPrefix)) {
+      final t = LoanRepository.instance.transactionBox?.get(id);
+      return t != null && t.voidedAt == null;
+    }
+    final e = ExpenseRepository.instance.box?.get(id);
     return e != null && !e.isVoided;
   }
+
+  /// Several record ids stored as one value.
+  static String joinIds(Iterable<String> ids) => ids.join(',');
+
+  static List<String> splitIds(String stored) => [
+        for (final s in stored.split(','))
+          if (s.trim().isNotEmpty) s.trim(),
+      ];
 
   Box<dynamic>? get _box {
     if (_boxOverride != null) return _boxOverride;
@@ -85,7 +103,7 @@ class ImportLedger {
       for (final t in txns) {
         for (final key in keysFor(accountKey, t)) {
           final id = box.get(key);
-          if (id is String && _isLive(id)) {
+          if (id is String && splitIds(id).any(_isLive)) {
             found.add(t.index);
             break;
           }

@@ -2,6 +2,7 @@ import 'models/parsed_txn.dart';
 import 'rules/category_type.dart';
 import 'rules/import_categorizer.dart';
 import 'rules/import_rules.dart';
+import 'split_parts.dart';
 import 'statement_classifier.dart';
 import 'statement_parser.dart';
 
@@ -68,6 +69,14 @@ class ReviewRow {
   /// there and not voided.
   final bool alreadyPosted;
 
+  /// How the user split this debit (expense parts, loan principal, loan
+  /// interest), or null for a debit posted whole under [categoryId].
+  final RowSplit? split;
+
+  /// True when the split is wrong in a way that must stop Post (parts that do
+  /// not add up, no loan chosen, principal above what is owed).
+  final bool blockPost;
+
   const ReviewRow({
     required this.id,
     required this.type,
@@ -86,9 +95,37 @@ class ReviewRow {
     this.ownerTransfer = false,
     this.txnIndexes = const [],
     this.alreadyPosted = false,
+    this.split,
+    this.blockPost = false,
   });
 
   bool get flagged => flagReason != null;
+  bool get isSplit => split != null;
+
+  /// A split that includes a loan repayment.
+  bool get isLoanRepayment => split?.hasLoan ?? false;
+
+  ReviewRow withFlag(String reason, {bool block = false}) => ReviewRow(
+        id: id,
+        type: type,
+        date: date,
+        title: title,
+        subtitle: subtitle,
+        bankText: bankText,
+        amount: amount,
+        sourceRow: sourceRow,
+        payee: payee,
+        categoryId: categoryId,
+        categoryChanged: categoryChanged,
+        selected: selected,
+        skipLabel: skipLabel,
+        flagReason: reason,
+        ownerTransfer: ownerTransfer,
+        txnIndexes: txnIndexes,
+        alreadyPosted: alreadyPosted,
+        split: split,
+        blockPost: block || blockPost,
+      );
 }
 
 /// A row that never becomes an expense (money in, reversals). Shown on
@@ -134,6 +171,11 @@ class ReviewSummary {
   /// matched) and may be posted.
   final int softFlaggedRows;
 
+  /// Ticked lines that include a loan repayment, and the part of them that is
+  /// loan principal plus interest.
+  final int repaymentRows;
+  final double repaymentTotal;
+
   const ReviewSummary({
     required this.totalRows,
     required this.selectedRows,
@@ -144,6 +186,8 @@ class ReviewSummary {
     this.alreadyPostedRows = 0,
     this.blockingRows = 0,
     this.softFlaggedRows = 0,
+    this.repaymentRows = 0,
+    this.repaymentTotal = 0,
   });
 }
 
@@ -154,12 +198,19 @@ ReviewSummary summarizeReview(ReviewBuild build) {
   var blocking = 0;
   var soft = 0;
   var kobo = 0;
+  var repayRows = 0;
+  var repayKobo = 0;
   for (final r in build.rows) {
     if (r.selected) {
       selected++;
       kobo += _kobo(r.amount);
-      final noCategory = r.categoryId == null || r.categoryId!.isEmpty;
-      if (r.alreadyPosted || noCategory) {
+      if (r.isLoanRepayment) {
+        repayRows++;
+        repayKobo += r.split!.loanKobo;
+      }
+      final noCategory =
+          !r.isSplit && (r.categoryId == null || r.categoryId!.isEmpty);
+      if (r.alreadyPosted || noCategory || r.blockPost) {
         blocking++;
       } else if (r.flagged) {
         soft++;
@@ -178,6 +229,8 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     alreadyPostedRows: posted,
     blockingRows: blocking,
     softFlaggedRows: soft,
+    repaymentRows: repayRows,
+    repaymentTotal: _money(repayKobo),
   );
 }
 
@@ -188,6 +241,8 @@ class ReviewGroup {
   final List<ReviewRow> rows;
 
   const ReviewGroup(this.categoryId, this.name, this.rows);
+
+  bool get isSplitGroup => categoryId == splitGroupKey;
 
   int get selectedCount => rows.where((r) => r.selected).length;
 
@@ -200,20 +255,32 @@ class ReviewGroup {
   }
 }
 
-/// Groups rows by category, sorted by category name. Rows with no category
-/// come last.
+/// The group key of rows the user split (they have no single category).
+const String splitGroupKey = '\u0000split';
+
+/// Groups rows by category, sorted by category name. Split rows form one
+/// group of their own, first. Rows with no category come last.
 List<ReviewGroup> groupRows(
   List<ReviewRow> rows,
   String Function(String? categoryId) nameOf,
 ) {
   final map = <String?, List<ReviewRow>>{};
   for (final r in rows) {
-    map.putIfAbsent(r.categoryId, () => []).add(r);
+    map.putIfAbsent(r.isSplit ? splitGroupKey : r.categoryId, () => []).add(r);
   }
   final groups = [
-    for (final e in map.entries) ReviewGroup(e.key, nameOf(e.key), e.value),
+    for (final e in map.entries)
+      ReviewGroup(
+        e.key,
+        e.key == splitGroupKey ? 'Split rows and loan repayments' : nameOf(e.key),
+        e.value,
+      ),
   ];
   groups.sort((a, b) {
+    if (a.categoryId == splitGroupKey) {
+      return b.categoryId == splitGroupKey ? 0 : -1;
+    }
+    if (b.categoryId == splitGroupKey) return 1;
     if (a.categoryId == null) return b.categoryId == null ? 0 : 1;
     if (b.categoryId == null) return -1;
     return a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -266,7 +333,10 @@ const String _alreadyPostedFlag =
     'expense first.';
 
 /// The note saved with an expense made from a statement line.
-String expenseDescriptionFor(ReviewRow r) {
+///
+/// For one part of a split, [partLabel] says which part it is, for example
+/// "part 1 of 2, Spare parts".
+String expenseDescriptionFor(ReviewRow r, {String? partLabel}) {
   String? clean(String? s) {
     final t = s?.trim();
     return (t == null || t.isEmpty) ? null : t;
@@ -280,7 +350,11 @@ String expenseDescriptionFor(ReviewRow r) {
   } else {
     detail = sub ?? bank ?? r.title;
   }
-  final text = 'Bank import: $detail';
+  final suffix = partLabel == null ? '' : ' ($partLabel)';
+  var base = 'Bank import: $detail';
+  final room = 200 - suffix.length;
+  if (base.length > room) base = base.substring(0, room < 0 ? 0 : room);
+  final text = '$base$suffix';
   return text.length <= 200 ? text : text.substring(0, 200);
 }
 
@@ -308,6 +382,8 @@ ReviewBuild buildReview({
   Map<String, String> categoryOverrides = const {},
   Map<String, bool> selectionOverrides = const {},
   Set<int> alreadyPosted = const {},
+  Map<String, RowSplit> splitOverrides = const {},
+  List<LoanChoice> loans = const [],
 }) {
   bool usable(String? id) =>
       id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
@@ -340,15 +416,34 @@ ReviewBuild buildReview({
       final posted = alreadyPosted.contains(t.index);
       final selected = selectionOverrides[id] ?? (!decision.skipped && !posted);
 
+      final split = splitOverrides[id]?.normalized();
       String? flag;
       if (selected) {
         if (posted) flag = _alreadyPostedFlag;
-        flag ??= changed ? null : _decisionFlag(decision, categoryId);
+        if (split == null) {
+          flag ??= changed ? null : _decisionFlag(decision, categoryId);
+        }
         flag ??= issueByRow[t.sourceRow];
       }
 
       final payee = t.counterparty;
       final skip = decision.skipReason;
+      var blockPost = false;
+      if (split != null && selected) {
+        final problem = posted
+            ? null
+            : splitProblem(
+                split: split,
+                debitKobo: _kobo(t.debit),
+                date: t.date,
+                loans: loans,
+                categoryUsable: usable,
+              );
+        if (problem != null) {
+          flag = problem;
+          blockPost = true;
+        }
+      }
       final row = ReviewRow(
         id: id,
         type: ReviewRowType.spending,
@@ -359,8 +454,8 @@ ReviewBuild buildReview({
         amount: t.debit,
         sourceRow: t.sourceRow,
         payee: (payee != null && payee.isNotEmpty) ? payee : null,
-        categoryId: categoryId,
-        categoryChanged: changed,
+        categoryId: split != null ? null : categoryId,
+        categoryChanged: split != null ? false : changed,
         selected: selected,
         skipLabel: posted
             ? 'Already posted'
@@ -369,6 +464,8 @@ ReviewBuild buildReview({
         ownerTransfer: decision.ownerTransfer,
         txnIndexes: [t.index],
         alreadyPosted: posted,
+        split: split,
+        blockPost: blockPost,
       );
       rows.add(row);
       byTxn[t] = row;
@@ -485,6 +582,34 @@ ReviewBuild buildReview({
   }
 
   rows.sort((a, b) => byDate(a.date, a.sourceRow, b.date, b.sourceRow));
+
+  // Principal across rows: several repayments in one import may hit the same
+  // loan, so each is checked against what is left after the rows before it.
+  final claims = <PrincipalClaim>[];
+  for (var i = 0; i < rows.length; i++) {
+    final r = rows[i];
+    final s = r.split;
+    if (s == null || !r.selected || r.blockPost || r.alreadyPosted) continue;
+    final loanId = s.loanId;
+    if (loanId == null || s.principalKobo <= 0) continue;
+    claims.add(PrincipalClaim(
+      rowId: r.id,
+      date: r.date,
+      order: i,
+      loanId: loanId,
+      principalKobo: s.principalKobo,
+    ));
+  }
+  if (claims.isNotEmpty) {
+    final over = principalOverruns(claims, loans);
+    if (over.isNotEmpty) {
+      for (var i = 0; i < rows.length; i++) {
+        final msg = over[rows[i].id];
+        if (msg != null) rows[i] = rows[i].withFlag(msg, block: true);
+      }
+    }
+  }
+
   leftOut.sort((a, b) =>
       byDate(a.date, a.txn.sourceRow, b.date, b.txn.sourceRow));
 

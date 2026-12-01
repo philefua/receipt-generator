@@ -225,6 +225,20 @@ class ExpenseRepository {
     return ExpenseBatchResult.saved([for (final e in built) e.id]);
   }
 
+  /// Removes expenses that [addExpensesBatch] saved a moment ago, when the rest
+  /// of the same posting then failed. Only for undoing a batch that was never
+  /// finished; a posted expense is otherwise only ever voided.
+  Future<bool> discardBatch(List<String> ids) async {
+    final b = box;
+    if (b == null) return false;
+    try {
+      await b.deleteAll(ids);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Voids an expense (manager only). The reason is required. The record stays
   /// in storage and is excluded from totals. Returns an error or null.
   Future<String?> voidExpense(Expense e, String reason, {DateTime? now}) async {
