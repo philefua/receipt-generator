@@ -1,8 +1,11 @@
 import 'package:hive/hive.dart';
 
+import '../../models/receipt.dart';
+import 'balance_repository.dart';
 import 'expense_repository.dart';
 import 'expense_totals.dart';
 import 'finance_boxes.dart';
+import 'models/petty_cash_out.dart';
 import 'models/petty_cash_topup.dart';
 import 'petty_cash_math.dart';
 
@@ -49,8 +52,14 @@ class TopUpBatchResult {
 ///  - the source is Bank withdrawal, Cash sales or Other
 ///  - no edit and no delete; the only change allowed is voiding, with a reason
 ///
+/// Cash-outs (banked, taken by the owner, other) are kept in the same box under
+/// ids starting `po_`, with the same rules: no edit, no delete, void with a
+/// reason.
+///
 /// The float itself is never stored. It is worked out each time from the
-/// top-ups and the expenses paid from Cash, so it can never drift.
+/// top-ups, the cash sales (read from the receipts), the cash-outs and the
+/// expenses paid from Cash, so it can never drift. Cash sales count from the
+/// day kept under [autoSalesFromKey], which the manager can change.
 class PettyCashRepository {
   PettyCashRepository._();
   static final PettyCashRepository instance = PettyCashRepository._();
@@ -58,6 +67,14 @@ class PettyCashRepository {
   /// Ids of top-ups start with this (expenses are `exp_`, loan repayments
   /// `lt_`), so the import ledger can tell what a stored id points at.
   static const String idPrefix = 'pc_';
+
+  /// Ids of cash-outs start with this.
+  static const String outIdPrefix = 'po_';
+
+  /// The one setting kept in this box: the first day whose cash sales count
+  /// towards the float, as `yyyy-MM-dd`. Not a top-up and not a cash-out, so
+  /// the readers skip it.
+  static const String autoSalesFromKey = 'cfg_auto_sales_from';
 
   static const int maxNoteLength = 200;
 
@@ -74,6 +91,11 @@ class PettyCashRepository {
   bool get isReady => box != null;
 
   static DateTime dateOnly(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  static String _dateText(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
 
   /// What is wrong with [d], or null when it can be saved.
   static String? problemWith(TopUpDraft d, DateTime today) {
@@ -123,6 +145,7 @@ class PettyCashRepository {
     }
     final clock = now ?? DateTime.now();
     var stamp = clock.microsecondsSinceEpoch;
+    final alreadyStarted = hasStarted;
     final built = <PettyCashTopUp>[];
     for (final d in drafts) {
       final problem = problemWith(d, clock);
@@ -146,8 +169,20 @@ class PettyCashRepository {
         fromImport: d.fromImport,
       ));
     }
+    final records = <String, String>{
+      for (final t in built) t.id: t.toJsonString(),
+    };
+    if (autoSalesFrom == null) {
+      // Petty cash is being started: cash sales count from the first top-up's
+      // day. When it was started before this setting existed, from today.
+      var first = dateOnly(clock);
+      if (!alreadyStarted) {
+        first = built.map((t) => t.date).reduce((a, c) => a.isBefore(c) ? a : c);
+      }
+      records[autoSalesFromKey] = _dateText(first);
+    }
     try {
-      await b.putAll({for (final t in built) t.id: t.toJsonString()});
+      await b.putAll(records);
     } catch (_) {
       return const TopUpBatchResult.failed(
           'Nothing was posted. The top-up could not be saved on this device.');
@@ -223,6 +258,187 @@ class PettyCashRepository {
 
   bool get hasStarted => pettyCashStarted([for (final t in all()) t.floatEntry]);
 
+  // ---- cash sales (read from the receipts) ------------------------------------
+
+  /// The first day whose cash sales count towards the float, or null when petty
+  /// cash has not been started.
+  DateTime? get autoSalesFrom {
+    final v = box?.get(autoSalesFromKey);
+    if (v is! String) return null;
+    final d = DateTime.tryParse(v);
+    return d == null ? null : dateOnly(d);
+  }
+
+  /// Changes the first day whose cash sales count. Cash sales before it stay
+  /// out of the float (for example, ones already moved in by hand). Returns an
+  /// error message, or null on success.
+  Future<String?> setAutoSalesFrom(DateTime day, {DateTime? now}) async {
+    final b = box;
+    if (b == null) return 'Petty cash is not available on this device.';
+    final d = dateOnly(day);
+    if (d.isAfter(dateOnly(now ?? DateTime.now()))) {
+      return 'The date cannot be in the future.';
+    }
+    try {
+      await b.put(autoSalesFromKey, _dateText(d));
+    } catch (_) {
+      return 'Could not save the date. Please try again.';
+    }
+    return null;
+  }
+
+  /// For a shop that started petty cash before cash sales were automatic: the
+  /// count begins today, so cash sales already moved in by hand are not added
+  /// twice. Does nothing when it is already set or petty cash has not been
+  /// started. Never throws.
+  Future<void> ensureAutoSalesStart({DateTime? now}) async {
+    try {
+      if (box == null || autoSalesFrom != null || !hasStarted) return;
+      await setAutoSalesFrom(dateOnly(now ?? DateTime.now()), now: now);
+    } catch (_) {}
+  }
+
+  Box<Receipt>? get _receiptBox {
+    try {
+      return Hive.isBoxOpen(BalanceRepository.receiptsBoxName)
+          ? Hive.box<Receipt>(BalanceRepository.receiptsBoxName)
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The cash a receipt put in the till, in minor units. A sale made before
+  /// deposits existed (zero deposit and zero balance owed) was paid in full,
+  /// the same tidy-up the reports use.
+  static int cashReceivedOf(Receipt r) {
+    final total = toMinor(r.totalPayable);
+    var deposit = toMinor(r.depositPaid);
+    final balance = toMinor(r.balanceOwed);
+    if (!r.isBalancePayment && deposit == 0 && balance == 0 && total > 0) {
+      deposit = total;
+    }
+    return cashReceivedMinor(
+      paymentMethod: r.paymentMethod,
+      isBalancePayment: r.isBalancePayment,
+      totalMinor: total,
+      depositMinor: deposit,
+    );
+  }
+
+  /// The cash sales that count towards the float. Empty while petty cash has
+  /// not been started or the receipts cannot be read.
+  List<FloatEntry> cashSales() {
+    final receipts = _receiptBox;
+    if (receipts == null) return const [];
+    try {
+      return cashSalesSince(autoSalesFrom, [
+        for (final r in receipts.values)
+          FloatEntry(date: r.issuedAt, amountMinor: cashReceivedOf(r)),
+      ]);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  // ---- cash-outs ----------------------------------------------------------------
+
+  /// What is wrong with a cash-out, or null when it can be saved.
+  static String? problemWithCashOut({
+    required DateTime date,
+    required double amount,
+    required String reason,
+    String note = '',
+    required DateTime today,
+  }) {
+    if (amount.isNaN || amount.isInfinite || amount <= 0) {
+      return 'Enter an amount above zero.';
+    }
+    if (double.parse(amount.toStringAsFixed(2)) <= 0) {
+      return 'Enter an amount above zero.';
+    }
+    if (dateOnly(date).isAfter(dateOnly(today))) {
+      return 'The date cannot be in the future.';
+    }
+    if (!CashOutReason.isValid(reason)) return 'Choose where the cash went.';
+    if (note.trim().length > maxNoteLength) {
+      return 'The note is too long (at most $maxNoteLength characters).';
+    }
+    return null;
+  }
+
+  /// Saves one cash-out. Returns an error message, or null on success.
+  Future<String?> addCashOut({
+    required DateTime date,
+    required double amount,
+    required String reason,
+    String note = '',
+    DateTime? now,
+  }) async {
+    final b = box;
+    if (b == null) return 'Petty cash is not available on this device.';
+    final clock = now ?? DateTime.now();
+    final problem = problemWithCashOut(
+        date: date, amount: amount, reason: reason, note: note, today: clock);
+    if (problem != null) return problem;
+    var stamp = clock.microsecondsSinceEpoch;
+    while (b.containsKey('$outIdPrefix$stamp')) {
+      stamp++;
+    }
+    final record = PettyCashCashOut(
+      id: '$outIdPrefix$stamp',
+      date: dateOnly(date),
+      createdAt: clock,
+      amountMinor: toMinor(double.parse(amount.toStringAsFixed(2))),
+      reason: reason,
+      note: note.trim(),
+    );
+    try {
+      await b.put(record.id, record.toJsonString());
+    } catch (_) {
+      return 'The cash-out could not be saved on this device.';
+    }
+    return null;
+  }
+
+  /// Voids a cash-out. The reason is required. The record stays in storage and
+  /// leaves the float. Returns an error or null.
+  Future<String?> voidCashOut(String id, String reason, {DateTime? now}) async {
+    final r = reason.trim();
+    if (r.isEmpty) return 'Enter a reason for voiding.';
+    final b = box;
+    if (b == null) return 'Petty cash is not available on this device.';
+    final o = PettyCashCashOut.tryParse(b.get(id));
+    if (o == null) return 'That entry could not be found.';
+    if (o.isVoided) return 'This entry is already voided.';
+    try {
+      await b.put(id, o.voided(now ?? DateTime.now(), r).toJsonString());
+    } catch (_) {
+      return 'Could not void the entry. Please try again.';
+    }
+    return null;
+  }
+
+  /// Every cash-out, newest day first. Damaged records are skipped.
+  List<PettyCashCashOut> allCashOuts() {
+    final b = box;
+    if (b == null) return const [];
+    final list = <PettyCashCashOut>[];
+    try {
+      for (final key in b.keys) {
+        final o = PettyCashCashOut.tryParse(b.get(key));
+        if (o != null) list.add(o);
+      }
+    } catch (_) {
+      return const [];
+    }
+    list.sort((a, c) {
+      final d = c.date.compareTo(a.date);
+      return d != 0 ? d : c.createdAt.compareTo(a.createdAt);
+    });
+    return list;
+  }
+
   /// The float now (or up to [asOf]). Null when petty cash or expenses cannot
   /// be read on this device.
   int? balanceMinor({DateTime? asOf}) {
@@ -231,6 +447,8 @@ class PettyCashRepository {
     if (expenses == null) return null;
     return floatBalanceMinor(
       topUps: [for (final t in all()) t.floatEntry],
+      cashSales: cashSales(),
+      cashOuts: [for (final o in allCashOuts()) o.floatEntry],
       cashExpenses: [
         for (final e in expenses.values)
           if (drawsOnPettyCash(e.paidFrom))

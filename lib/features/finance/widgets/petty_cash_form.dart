@@ -5,6 +5,8 @@ import '../petty_cash_math.dart';
 import '../petty_cash_repository.dart';
 
 /// "Add cash to petty cash": date, amount, where it came from, optional note.
+/// For cash that does not come from sales (a bank withdrawal, or something
+/// else): cash sales are added to the float automatically.
 /// Manager only, because it is only reachable from the manager Expenses page.
 /// A saved top-up is never edited; a mistake is voided and added again.
 class PettyCashTopUpForm extends StatefulWidget {
@@ -24,7 +26,7 @@ class _PettyCashTopUpFormState extends State<PettyCashTopUpForm> {
   final _note = TextEditingController();
 
   late DateTime _date;
-  String _source = PettyCashSource.cashSales;
+  String _source = PettyCashSource.bankWithdrawal;
   bool _saving = false;
 
   @override
@@ -117,7 +119,7 @@ class _PettyCashTopUpFormState extends State<PettyCashTopUpForm> {
             isExpanded: true,
             decoration: const InputDecoration(labelText: 'Where the cash came from'),
             items: [
-              for (final s in PettyCashSource.all)
+              for (final s in PettyCashSource.manualChoices)
                 DropdownMenuItem<String>(
                     value: s, child: Text(PettyCashSource.label(s))),
             ],

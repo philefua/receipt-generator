@@ -1002,7 +1002,7 @@ class _Builder {
     l.put('Loans outstanding', f: refs.loanEnd);
     if (sm.pettyCashBalanceMinor != null) {
       l.put('Petty cash balance', minor: sm.pettyCashBalanceMinor,
-          note: 'Top-ups less expenses paid from Cash');
+          note: 'Top-ups and cash sales, less cash-outs and expenses paid from Cash');
     }
     l.blank();
 

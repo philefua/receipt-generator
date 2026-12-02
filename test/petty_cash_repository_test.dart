@@ -198,7 +198,7 @@ void main() {
           source: PettyCashSource.bankWithdrawal),
     ], now: clock);
     expect(await repo.discardBatch(r.ids), isTrue);
-    expect(repo.box!.isEmpty, isTrue);
+    expect(repo.all(), isEmpty);
   });
 
   test('Cash cannot be removed from the paid-from list', () async {

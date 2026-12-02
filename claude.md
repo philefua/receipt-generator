@@ -212,7 +212,7 @@ Next free typeId: **15**.
 | `loans_box` | Loan | Yes |
 | `loan_transactions_box` | LoanTransaction (repayments) | Yes |
 | `finance_expenses_box` | Expense (new). The old `expenses_box` (typeId 5) is never read. | Yes |
-| `petty_cash_box` | Petty cash top-ups, one JSON text per record (no adapter, no typeId; typeId 15 is still free) | Yes |
+| `petty_cash_box` | Petty cash top-ups (`pc_...`) and cash-outs (`po_...`), one JSON text per record, plus one setting `cfg_auto_sales_from` (no adapter, no typeId; typeId 15 is still free) | Yes |
 | `backup_meta_box` | Strings: last backup time, last restore result | No (device-specific) |
 
 Finance boxes open fault-tolerantly (`FinanceBoxes.openAll()` never throws; failures are listed in `FinanceBoxes.failures`). A new box must be added to `FinanceBoxes.allBoxNames` (or `BackupService.appBoxNames`), or backups will miss it.
@@ -233,7 +233,11 @@ Receipts store money as `double`. The finance models, report engine and report a
 - **Cashflow order**: opening cash; operating in (sale deposits and balance payments) and out (expenses paid, tax remittances); investing (asset purchases, disposal proceeds); financing (loans received, principal repaid, interest, owner drawings); net change; closing cash = opening cash + net change.
 - **Filing Figures**: a generic, configurable sheet of prepared figures (turnover, costs, depreciation, interest, VAT summary when enabled, receivables, stock, asset net book value, loans). It is not a tax return and has no country-specific rules.
 
-- **Petty cash**: a float of cash kept apart from the till. Top-ups (source Bank withdrawal, Cash sales or Other, optional note) are added by the manager from the Expenses page ("Add cash to petty cash") or by the statement importer. A top-up is never edited; the manager voids it with a reason. The float is never stored: it is every non-voided top-up minus every non-voided expense whose paid-from is `Cash` (`pettyCashPaidFrom` in `petty_cash_math.dart`, matched ignoring case; "Cash" cannot be removed from the paid-from list), whoever logged it. It can be negative; a warning shows and nothing is blocked. Top-ups never touch the P&L or Cashflow. Cash expenses count there as any expense does. The Summary shows the float at the period end, and only once a non-voided top-up exists. Old Cash expenses make the float start negative, so start it with a dated "Other" top-up as an opening float.
+- **Petty cash**: a float of cash kept apart from the till. It is never stored; it is worked out each time: every non-voided top-up, plus the cash sales, minus every non-voided cash-out, minus every non-voided expense whose paid-from is `Cash` (`pettyCashPaidFrom` in `petty_cash_math.dart`, matched ignoring case; "Cash" cannot be removed from the paid-from list), whoever logged it. It can be negative; a warning shows and nothing is blocked. Nothing here touches the P&L or Cashflow: sales and Cash expenses count there as they always did.
+  - **Top-ups** (source Bank withdrawal or Other, optional note) are added by the manager from the Expenses page ("Add cash to petty cash") or by the statement importer. Source "Cash sales" still reads on old top-ups but the form no longer offers it.
+  - **Cash sales are automatic**: each non-voided receipt paid by Cash adds what was paid at the time (the deposit; a sale with zero deposit and zero balance owed counts as paid in full; a balance payment counts its whole amount), the same figure the Cashflow reads (`cashReceivedMinor`). Only receipts dated on or after `cfg_auto_sales_from` count, so sales already moved in by hand are not added twice. It is set to the first top-up's day when petty cash starts, to today for a shop that started before it existed (`ensureAutoSalesStart`, run in `FinanceBoxes.openAll`), and the manager can change it from the Petty cash card ("Change"). Nothing counts while it is unset.
+  - **Cash-outs** (reason Banked, Taken by owner or Other, optional note) are for cash that leaves the float without being an expense. An expense is never entered as a cash-out: it goes on the Expenses page so it reaches the reports. A top-up or cash-out is never edited; the manager voids it with a reason. The History page lists both.
+  - The Summary shows the float at the period end, and only once a non-voided top-up exists. Old Cash expenses make the float start negative, so start it with a dated "Other" top-up as an opening float.
 - **Statement import and petty cash**: a spending row can be marked "Cash withdrawal (petty cash)". It posts a top-up (id `pc_...`) and no expense. The ledger remembers the row, the batch keeps `pettyCashIds`, and Undo voids the top-up. A row cannot be both split and a withdrawal.
 
 ### 6.6 Finance Folder Map
@@ -243,7 +247,7 @@ lib/features/finance/
 ├── finance_boxes.dart            # boxes, typeIds, safe opening
 ├── finance_repository.dart       # settings, categories, seeds
 ├── expense_repository.dart       balance_repository.dart
-├── petty_cash_repository.dart    petty_cash_math.dart (pure Dart)
+├── petty_cash_repository.dart    petty_cash_math.dart (pure Dart; cash sales, cash-out reasons, float)
 ├── legacy_link_repository.dart   settlement_repository.dart   writeoff_totals.dart
 ├── asset_repository.dart  asset_rules.dart  depreciation.dart
 ├── loan_repository.dart   loan_math.dart
@@ -255,13 +259,13 @@ lib/features/finance/
 ├── backup_service.dart           # backup, staging, startup restore
 ├── models/    asset, asset_category, expense, expense_category, finance_settings,
 │              loan, loan_transaction, receipt_link, stock_count  (+ .g.dart);
-│              petty_cash_topup (plain class, JSON, no adapter)
+│              petty_cash_topup, petty_cash_out (plain classes, JSON, no adapter)
 ├── screens/   expenses, expense_categories, cashier_expense, balance_payment,
 │              unmatched_balance_payments, settle_balances, assets, loans,
 │              loan_detail, finance_settings, reports, backup
 └── widgets/   finance_hub_card, log_expense_action, expense_form, asset_form,
                loan_form, repayment_form, balance_payment_button, balance_receipt_preview,
-               petty_cash_card, petty_cash_form   (screens/ also has petty_cash_history)
+               petty_cash_card, petty_cash_form, petty_cash_out_form   (screens/ also has petty_cash_history)
 ```
 
 ### 6.7 Reports
