@@ -680,8 +680,9 @@ class SummarySection {
   /// Old balance receipts still waiting to be linked.
   final int unmatchedCount;
 
-  /// Petty cash float at the end of the period: top-ups minus expenses paid
-  /// from Cash. Null when petty cash was never started, so reports of a shop
+  /// Petty cash float at the end of the period: top-ups and cash sales, minus
+  /// cash-outs and expenses paid from Cash. Null when petty cash was never
+  /// started, so reports of a shop
   /// that does not use it are unchanged. Can be negative.
   final int? pettyCashBalanceMinor;
 

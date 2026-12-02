@@ -1,17 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:intl/intl.dart';
 
+import '../../../models/receipt.dart';
+import '../balance_repository.dart';
 import '../expense_repository.dart';
 import '../petty_cash_repository.dart';
 import '../screens/petty_cash_history_page.dart';
 import 'petty_cash_form.dart';
+import 'petty_cash_out_form.dart';
 
 /// The petty cash float and its "Add cash to petty cash" button, for the top
 /// of the manager Expenses list. Manager only: the Expenses page sits behind
 /// the manager password and the cashier side never shows this.
 ///
-/// The float is the top-ups minus every expense paid from Cash. It can go
-/// negative; then a warning shows, and nothing is blocked.
+/// The float is the top-ups plus the cash sales (added automatically from the
+/// receipts), minus the cash-outs, minus every expense paid from Cash. It can
+/// go negative; then a warning shows, and nothing is blocked.
 class PettyCashCard extends StatelessWidget {
   final String Function(double) fmt;
 
@@ -33,8 +38,9 @@ class PettyCashCard extends StatelessWidget {
                   style: Theme.of(ctx).textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Use this to move cash from the till into the float. It is not '
-                'an expense and does not change profit.',
+                'Use this for cash that did not come from sales, such as a bank '
+                'withdrawal. Cash sales are added automatically. This is not an '
+                'expense and does not change profit.',
                 style: Theme.of(ctx).textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
@@ -44,6 +50,53 @@ class PettyCashCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  void _showCashOut(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+            16, 16, 16, 16 + MediaQuery.of(ctx).viewInsets.bottom),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Take cash out of petty cash',
+                  style: Theme.of(ctx).textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                'Use this when cash leaves the float and is not an expense: '
+                'banked, or taken by the owner. An expense goes on the '
+                'Expenses page instead, so it reaches your reports.',
+                style: Theme.of(ctx).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              PettyCashOutForm(onSaved: () => Navigator.of(ctx).pop()),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _changeStart(BuildContext context, DateTime current) async {
+    final today = PettyCashRepository.dateOnly(DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current.isAfter(today) ? today : current,
+      firstDate: DateTime(2020),
+      lastDate: today,
+      helpText: 'Count cash sales from',
+    );
+    if (picked == null) return;
+    final error = await PettyCashRepository.instance.setAutoSalesFrom(picked);
+    if (!context.mounted) return;
+    if (error != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+    }
   }
 
   void _openHistory(BuildContext context) {
@@ -61,13 +114,28 @@ class PettyCashCard extends StatelessWidget {
     final expenses = ExpenseRepository.instance.box;
     if (petty == null || expenses == null) return const SizedBox.shrink();
 
+    Box<Receipt>? receipts;
+    try {
+      if (Hive.isBoxOpen(BalanceRepository.receiptsBoxName)) {
+        receipts = Hive.box<Receipt>(BalanceRepository.receiptsBoxName);
+      }
+    } catch (_) {
+      receipts = null;
+    }
+
     final theme = Theme.of(context);
+    final dayFmt = DateFormat('d MMM yyyy');
     return ListenableBuilder(
-      listenable: Listenable.merge([petty.listenable(), expenses.listenable()]),
+      listenable: Listenable.merge([
+        petty.listenable(),
+        expenses.listenable(),
+        if (receipts != null) receipts.listenable(),
+      ]),
       builder: (context, _) {
         final started = repo.hasStarted;
         final balance = repo.balanceMinor();
         final negative = started && balance != null && balance < 0;
+        final from = repo.autoSalesFrom;
         return Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -79,7 +147,8 @@ class PettyCashCard extends StatelessWidget {
                 if (!started)
                   Text(
                     'Petty cash has not been started. Add the cash you set '
-                    'aside, and expenses paid from Cash will draw it down.',
+                    'aside. After that, cash sales are added automatically and '
+                    'expenses paid from Cash draw it down.',
                     style: theme.textTheme.bodyMedium,
                   )
                 else if (balance != null) ...[
@@ -96,6 +165,24 @@ class PettyCashCard extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (from != null) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Cash sales are added automatically from '
+                            '${dayFmt.format(from)}.',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => _changeStart(context, from),
+                          child: const Text('Change'),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (negative) ...[
                     const SizedBox(height: 8),
                     Container(
@@ -105,9 +192,10 @@ class PettyCashCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        'The expenses paid from Cash are more than the cash put '
-                        'into petty cash. Add the missing top-up, or check for '
-                        'an entry that should not be Cash. Nothing is blocked.',
+                        'The expenses paid from Cash and the cash taken out are '
+                        'more than the cash that went in. Add the missing '
+                        'top-up, or check for an entry that should not be Cash. '
+                        'Nothing is blocked.',
                         style: TextStyle(
                             color: theme.colorScheme.onErrorContainer),
                       ),
@@ -124,9 +212,15 @@ class PettyCashCard extends StatelessWidget {
                       icon: const Icon(Icons.add),
                       label: const Text('Add cash to petty cash'),
                     ),
+                    if (started)
+                      OutlinedButton.icon(
+                        onPressed: () => _showCashOut(context),
+                        icon: const Icon(Icons.remove),
+                        label: const Text('Take cash out'),
+                      ),
                     TextButton(
                       onPressed: () => _openHistory(context),
-                      child: const Text('Top-up history'),
+                      child: const Text('History'),
                     ),
                   ],
                 ),

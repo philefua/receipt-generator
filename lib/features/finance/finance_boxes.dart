@@ -11,6 +11,7 @@ import 'models/loan.dart';
 import 'models/loan_transaction.dart';
 import 'models/receipt_link.dart';
 import 'models/stock_count.dart';
+import 'petty_cash_repository.dart';
 
 /// The one place that knows every finance box and Hive typeId.
 ///
@@ -109,6 +110,7 @@ class FinanceBoxes {
     await _open<dynamic>(importRulesBox);
     await _open<dynamic>(importLedgerBox);
     await _open<dynamic>(pettyCashBox);
+    await PettyCashRepository.instance.ensureAutoSalesStart();
     try {
       await FinanceRepository.instance.initialize();
     } catch (e) {

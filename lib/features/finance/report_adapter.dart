@@ -16,6 +16,7 @@ import 'models/expense_category.dart';
 import 'models/finance_settings.dart';
 import 'models/loan.dart';
 import 'models/loan_transaction.dart';
+import 'models/petty_cash_out.dart';
 import 'models/petty_cash_topup.dart';
 import 'models/receipt_link.dart';
 import 'models/stock_count.dart';
@@ -78,6 +79,8 @@ class ReportAdapter {
       // Same write-off totals the balance screens use.
       writeoffTotals: WriteoffTotals.read(),
       pettyCash: PettyCashRepository.instance.all(),
+      pettyCashOuts: PettyCashRepository.instance.allCashOuts(),
+      pettyCashAutoFrom: PettyCashRepository.instance.autoSalesFrom,
     );
   }
 
@@ -107,6 +110,8 @@ class ReportAdapter {
     List<LoanTransaction> repayments = const [],
     Map<String, int>? writeoffTotals,
     List<PettyCashTopUp> pettyCash = const [],
+    List<PettyCashCashOut> pettyCashOuts = const [],
+    DateTime? pettyCashAutoFrom,
   }) {
     final reportReceipts = [for (final r in receipts) _receipt(r)];
 
@@ -205,6 +210,15 @@ class ReportAdapter {
             voided: t.isVoided,
           ),
       ],
+      pettyCashOuts: [
+        for (final o in pettyCashOuts)
+          ReportPettyCashOut(
+            date: o.date,
+            amountMinor: o.amountMinor,
+            voided: o.isVoided,
+          ),
+      ],
+      pettyCashAutoFrom: pettyCashAutoFrom,
       repayments: [
         for (final t in repayments)
           ReportRepayment(

@@ -760,11 +760,13 @@ class _Builder {
 
   // ---- petty cash -------------------------------------------------------------
 
-  /// The float at the end of the period: non-voided top-ups minus non-voided
-  /// expenses paid from Cash, both up to the last day of the period. Null when
-  /// no top-up was ever made, so a shop that does not use petty cash sees no
-  /// change. Top-ups never enter the P&L or the Cashflow; the expenses paid
-  /// from Cash are already counted there like any other expense.
+  /// The float at the end of the period: non-voided top-ups, plus cash sales
+  /// from the day petty cash started counting them, minus non-voided cash-outs,
+  /// minus non-voided expenses paid from Cash, all up to the last day of the
+  /// period. Null when no top-up was ever made, so a shop that does not use
+  /// petty cash sees no change. Top-ups and cash-outs never enter the P&L or
+  /// the Cashflow; the sales and the expenses paid from Cash are already
+  /// counted there like any others.
   int? _pettyCashBalance() {
     final topUps = [
       for (final t in input.pettyCash)
@@ -773,6 +775,22 @@ class _Builder {
     if (!pettyCashStarted(topUps)) return null;
     return floatBalanceMinor(
       topUps: topUps,
+      cashSales: cashSalesSince(input.pettyCashAutoFrom, [
+        for (final r in input.receipts)
+          FloatEntry(
+            date: r.issuedAt,
+            amountMinor: cashReceivedMinor(
+              paymentMethod: r.paymentMethod,
+              isBalancePayment: r.isBalancePayment,
+              totalMinor: r.totalMinor,
+              depositMinor: r.depositMinor,
+            ),
+          ),
+      ]),
+      cashOuts: [
+        for (final o in input.pettyCashOuts)
+          FloatEntry(date: o.date, amountMinor: o.amountMinor, voided: o.voided),
+      ],
       cashExpenses: [
         for (final x in input.expenses)
           if (drawsOnPettyCash(x.paidFrom))

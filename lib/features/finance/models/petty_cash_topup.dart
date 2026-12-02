@@ -84,6 +84,8 @@ class PettyCashTopUp {
     try {
       final j = jsonDecode(stored);
       if (j is! Map) return null;
+      // A cash-out record shares the box but is not a top-up.
+      if (j.containsKey('kind')) return null;
       final id = j['id'];
       final date = DateTime.tryParse('${j['date']}');
       final created = DateTime.tryParse('${j['createdAt']}');

@@ -120,6 +120,20 @@ class ReportPettyCashTopUp {
   });
 }
 
+/// One petty cash cash-out (banked, taken by the owner, other). Voided ones are
+/// kept so the engine can skip them.
+class ReportPettyCashOut {
+  final DateTime date;
+  final int amountMinor;
+  final bool voided;
+
+  const ReportPettyCashOut({
+    required this.date,
+    required this.amountMinor,
+    this.voided = false,
+  });
+}
+
 /// An active (not voided) write-off from "Settle with adjustment".
 class ReportWriteoff {
   final String receiptCode;
@@ -211,6 +225,13 @@ class ReportInput {
   /// feed the petty cash balance on the Summary.
   final List<ReportPettyCashTopUp> pettyCash;
 
+  /// Petty cash cash-outs. Same: balance only, never the P&L or the Cashflow.
+  final List<ReportPettyCashOut> pettyCashOuts;
+
+  /// The first day whose cash sales count towards the petty cash balance, or
+  /// null when petty cash was never started (then no cash sales count).
+  final DateTime? pettyCashAutoFrom;
+
   /// The result of matching old typed balance receipts to their sales, from
   /// [LegacyBalanceResolver.resolve].
   final LegacyResolution legacy;
@@ -225,6 +246,8 @@ class ReportInput {
     this.loans = const [],
     this.repayments = const [],
     this.pettyCash = const [],
+    this.pettyCashOuts = const [],
+    this.pettyCashAutoFrom,
     this.legacy = const LegacyResolution(entries: [], baseOutstanding: {}),
   });
 }
