@@ -67,7 +67,7 @@ void main() {
     test('voided, non-banked and out-of-period entries are ignored', () {
       for (final o in [
         banked(voided: true),
-        const ReportPettyCashOut(date: _d, amountMinor: 700000),
+        ReportPettyCashOut(date: _d, amountMinor: 700000),
         banked(on: DateTime(2026, 12, 2)),
       ]) {
         final c = ReportEngine.generate(input([o]), period).cashflow;
