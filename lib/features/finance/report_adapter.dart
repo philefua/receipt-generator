@@ -20,6 +20,7 @@ import 'models/petty_cash_out.dart';
 import 'models/petty_cash_topup.dart';
 import 'models/receipt_link.dart';
 import 'models/stock_count.dart';
+import 'petty_cash_math.dart';
 import 'report_inputs.dart';
 import 'writeoff_totals.dart';
 
@@ -216,6 +217,8 @@ class ReportAdapter {
             date: o.date,
             amountMinor: o.amountMinor,
             voided: o.isVoided,
+            banked: o.reason == CashOutReason.banked,
+            toMethod: o.toMethod,
           ),
       ],
       pettyCashAutoFrom: pettyCashAutoFrom,

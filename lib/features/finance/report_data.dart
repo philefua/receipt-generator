@@ -228,13 +228,24 @@ class MethodCash {
   final int inMinor;
   final int outMinor;
 
+  /// Cash banked into this method (for example a bank account) from another
+  /// method, and cash banked out of it (Cash). A transfer moves money between
+  /// two methods, so it is not cash in or cash out of the business: it never
+  /// enters [CashflowSection.netChangeMinor], only this table.
+  final int transferInMinor;
+  final int transferOutMinor;
+
   const MethodCash({
     required this.method,
     required this.inMinor,
     required this.outMinor,
+    this.transferInMinor = 0,
+    this.transferOutMinor = 0,
   });
 
-  int get netMinor => inMinor - outMinor;
+  int get transfersNetMinor => transferInMinor - transferOutMinor;
+
+  int get netMinor => inMinor - outMinor + transfersNetMinor;
 }
 
 class CashflowSection {

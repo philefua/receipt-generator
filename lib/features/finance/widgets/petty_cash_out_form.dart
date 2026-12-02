@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../finance_repository.dart';
 import '../petty_cash_math.dart';
 import '../petty_cash_repository.dart';
 
@@ -27,6 +28,9 @@ class _PettyCashOutFormState extends State<PettyCashOutForm> {
 
   late DateTime _date;
   String _reason = CashOutReason.banked;
+
+  /// For banked cash: the account it was paid into. Empty means not recorded.
+  String _toMethod = '';
   bool _saving = false;
 
   @override
@@ -40,6 +44,16 @@ class _PettyCashOutFormState extends State<PettyCashOutForm> {
     _amount.dispose();
     _note.dispose();
     super.dispose();
+  }
+
+  /// The "paid from" options other than Cash, for "Paid into".
+  List<String> _intoOptions() {
+    final repo = FinanceRepository.instance;
+    if (!repo.isReady) return const [];
+    return [
+      for (final o in repo.settings.paidFromOptions)
+        if (!drawsOnPettyCash(o)) o,
+    ];
   }
 
   double? _parse(String text) {
@@ -73,6 +87,7 @@ class _PettyCashOutFormState extends State<PettyCashOutForm> {
         amount: _parse(_amount.text) ?? 0,
         reason: _reason,
         note: _note.text,
+        toMethod: _reason == CashOutReason.banked ? _toMethod : '',
       );
     } catch (_) {
       error = 'Could not save the entry. Please try again.';
@@ -128,6 +143,22 @@ class _PettyCashOutFormState extends State<PettyCashOutForm> {
               if (v != null) setState(() => _reason = v);
             },
           ),
+          if (_reason == CashOutReason.banked &&
+              _intoOptions().isNotEmpty) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _toMethod,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Paid into'),
+              items: [
+                const DropdownMenuItem<String>(
+                    value: '', child: Text('Not recorded')),
+                for (final o in _intoOptions())
+                  DropdownMenuItem<String>(value: o, child: Text(o)),
+              ],
+              onChanged: (v) => setState(() => _toMethod = v ?? ''),
+            ),
+          ],
           const SizedBox(height: 12),
           TextFormField(
             controller: _note,

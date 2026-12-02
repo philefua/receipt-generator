@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../../state/app_state_controller.dart';
 import '../../finance/finance_repository.dart';
 import '../../finance/models/expense_category.dart';
+import '../../finance/petty_cash_math.dart';
 import '../import_batch.dart';
 import '../import_review.dart';
 import '../import_review_controller.dart';
@@ -535,17 +536,19 @@ class _StatementImportTabState extends State<StatementImportTab>
     final n = b.expenseIds.length;
     final m = b.loanRepaymentIds.length;
     final k = b.pettyCashIds.length;
+    final dep = b.cashOutIds.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Undo this import?'),
         content: Text(
-          'This voids ${_recordsText(n, m, topUps: k)} '
+          'This voids ${_recordsText(n, m, topUps: k, cashDeposits: dep)} '
           '(${fmt(b.total)}) posted from ${b.fileName}. They stay in the '
           'Expenses list, the Loans section and the petty cash history, '
           'struck through, and the statement rows can be imported again. A '
           'loan balance goes back up by the principal that was repaid'
-          '${k > 0 ? ', and the petty cash float goes back down by the cash that was added' : ''}.',
+          '${k > 0 ? ', and the petty cash float goes back down by the cash that was added' : ''}'
+          '${dep > 0 ? '. A voided cash deposit puts the cash back in the petty cash float and takes it out of the bank column of the Cashflow' : ''}.',
         ),
         actions: [
           TextButton(
@@ -569,19 +572,23 @@ class _StatementImportTabState extends State<StatementImportTab>
       _snack(r.error ?? 'The import could not be undone.', error: true);
       return;
     }
-    final rest = (n + m + k) - (r.count + r.repaymentCount + r.topUpCount);
-    _snack('Undone: ${_recordsText(r.count, r.repaymentCount, topUps: r.topUpCount)} voided'
+    final rest = (n + m + k + dep) -
+        (r.count + r.repaymentCount + r.topUpCount + r.cashOutCount);
+    _snack('Undone: ${_recordsText(r.count, r.repaymentCount, topUps: r.topUpCount, cashDeposits: r.cashOutCount)} voided'
         '${rest > 0 ? ' ($rest were already voided)' : ''}.');
   }
 
-  String _recordsText(int expenses, int repayments, {int topUps = 0}) {
+  String _recordsText(int expenses, int repayments,
+      {int topUps = 0, int cashDeposits = 0}) {
     final parts = <String>[
-      if (expenses > 0 || (repayments == 0 && topUps == 0))
+      if (expenses > 0 || (repayments == 0 && topUps == 0 && cashDeposits == 0))
         '$expenses ${expenses == 1 ? 'expense' : 'expenses'}',
       if (repayments > 0)
         '$repayments loan ${repayments == 1 ? 'repayment' : 'repayments'}',
       if (topUps > 0)
         '$topUps petty cash ${topUps == 1 ? 'top-up' : 'top-ups'}',
+      if (cashDeposits > 0)
+        '$cashDeposits cash ${cashDeposits == 1 ? 'deposit' : 'deposits'}',
     ];
     if (parts.length <= 2) return parts.join(' and ');
     return '${parts.sublist(0, parts.length - 1).join(', ')} and ${parts.last}';
@@ -616,7 +623,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
                     '${when.format(b.postedAt)} \u00B7 '
-                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length, topUps: b.pettyCashIds.length)} '
+                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length, topUps: b.pettyCashIds.length, cashDeposits: b.cashOutIds.length)} '
                     '\u00B7 ${fmt(b.total)}'
                     '${b.undone ? ' \u00B7 Undone' : ''}',
                   ),
@@ -658,14 +665,16 @@ class _StatementImportTabState extends State<StatementImportTab>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: Text(
-              'Post ${s.selectedRows} ${s.selectedRows == 1 ? 'row' : 'rows'}?'),
+          title: Text('Post ${s.selectedRows + s.cashDepositRows} '
+              '${s.selectedRows + s.cashDepositRows == 1 ? 'row' : 'rows'}?'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (s.repaymentRows == 0 && s.pettyCashRows == 0)
+                if (s.repaymentRows == 0 &&
+                    s.pettyCashRows == 0 &&
+                    s.cashDepositRows == 0)
                   Text('${fmt(s.selectedTotal)} will be saved as expenses.')
                 else ...[
                   if (expensePart > 0.004)
@@ -684,6 +693,25 @@ class _StatementImportTabState extends State<StatementImportTab>
                         'from ${s.pettyCashRows} cash '
                         '${s.pettyCashRows == 1 ? 'withdrawal' : 'withdrawals'}. '
                         'No expense is made, and profit does not change.'),
+                  ],
+                  if (s.cashDepositRows > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('${fmt(s.cashDepositTotal)} from '
+                        '${s.cashDepositRows} cash '
+                        '${s.cashDepositRows == 1 ? 'deposit' : 'deposits'} '
+                        'will be taken out of petty cash and put into the '
+                        'account chosen below. It is not income (the sales '
+                        'were already counted) and not an expense, so profit '
+                        'does not change.'),
+                    if (drawsOnPettyCash(selected))
+                      Text(
+                        'Choose the bank account the cash was paid into, '
+                        'not Cash.',
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                   ],
                 ],
                 if (s.softFlaggedRows > 0) ...[
@@ -734,7 +762,9 @@ class _StatementImportTabState extends State<StatementImportTab>
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(selected),
+              onPressed: (s.cashDepositRows > 0 && drawsOnPettyCash(selected))
+                  ? null
+                  : () => Navigator.of(ctx).pop(selected),
               child: Text(failedChecks ? 'Post anyway' : 'Post'),
             ),
           ],
@@ -750,9 +780,12 @@ class _StatementImportTabState extends State<StatementImportTab>
       return;
     }
     final what = _recordsText(result.expenseCount, result.repaymentCount,
-        topUps: result.topUpCount);
+        topUps: result.topUpCount, cashDeposits: result.cashDepositCount);
+    final onlyDeposits = result.cashDepositCount > 0 &&
+        result.expenseCount + result.repaymentCount + result.topUpCount == 0;
+    final shown = onlyDeposits ? result.cashDepositTotal : result.total;
     final done = 'Posted ${result.count} '
-        '${result.count == 1 ? 'row' : 'rows'} (${fmt(result.total)}) as '
+        '${result.count == 1 ? 'row' : 'rows'} (${fmt(shown)}) as '
         '$what. You can undo this import from the start screen.';
     _snack(
       result.historySaved
@@ -896,7 +929,8 @@ class _StatementImportTabState extends State<StatementImportTab>
                 return Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
                   child: Text(
-                    'Left out of the import (${item.count})',
+                    'Left out of the import (${item.count}). Tap money in '
+                    'that is cash you banked to mark it as a cash deposit.',
                     style: Theme.of(context).textTheme.titleSmall,
                   ),
                 );
@@ -1253,16 +1287,85 @@ class _StatementImportTabState extends State<StatementImportTab>
 
   Widget _leftOutTile(BuildContext context, LeftOutRow r,
       String Function(double) fmt, DateFormat dayFmt) {
+    final tappable = r.canBeDeposit || r.cashDeposit;
+    final reason = r.cashDeposit
+        ? 'Cash deposit (cash banked, not income)'
+        : r.canBeDeposit
+            ? '${r.reason}, tap if this is cash you banked'
+            : r.reason;
     return ListTile(
       dense: true,
-      leading: const Padding(
-        padding: EdgeInsets.only(left: 12),
-        child: Icon(Icons.remove_circle_outline),
+      leading: Padding(
+        padding: const EdgeInsets.only(left: 12),
+        child: Icon(r.cashDeposit
+            ? Icons.account_balance_outlined
+            : Icons.remove_circle_outline),
       ),
       title: Text(r.title, maxLines: 2, overflow: TextOverflow.ellipsis),
-      subtitle: Text('${r.reason} \u00B7 ${dayFmt.format(r.date)}'
+      subtitle: Text('$reason \u00B7 ${dayFmt.format(r.date)}'
           ' \u00B7 row ${r.txn.sourceRow}'),
       trailing: Text(fmt(r.amount)),
+      onTap: tappable ? () => _openDeposit(r, fmt, dayFmt) : null,
+    );
+  }
+
+  /// The sheet for one bank credit: mark it as cash banked from the till or
+  /// float (a cash deposit), or take the mark off.
+  Future<void> _openDeposit(
+      LeftOutRow r, String Function(double) fmt, DateFormat dayFmt) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(r.title, style: theme.textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text('${fmt(r.amount)} \u00B7 ${dayFmt.format(r.date)}'
+                    ' \u00B7 row ${r.txn.sourceRow}'),
+                if (r.txn.description.trim().isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Text('Bank text', style: theme.textTheme.labelLarge),
+                  Text(r.txn.description, style: theme.textTheme.bodySmall),
+                ],
+                const SizedBox(height: 12),
+                const Text(
+                    'Mark this only when it is cash from your till or petty '
+                    'cash that you paid into the bank. Cash taken out of the '
+                    'float is not income (the sale was already counted when '
+                    'the customer paid) and not an expense, so profit does not '
+                    'change. A customer paying by transfer, money you put in '
+                    'yourself, or a loan is not a cash deposit: leave those '
+                    'alone.'),
+                const SizedBox(height: 12),
+                if (!r.cashDeposit)
+                  FilledButton.icon(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _c.setCashDeposit(r, true);
+                    },
+                    icon: const Icon(Icons.account_balance_outlined),
+                    label: const Text('Mark as cash deposit'),
+                  )
+                else
+                  OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _c.setCashDeposit(r, false);
+                    },
+                    child: const Text('Not a cash deposit'),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1300,6 +1403,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                     Text(
                       'Unticked ${s.skippedRows} \u00B7 Flagged ${s.flaggedRows}'
                       ' \u00B7 Left out ${s.leftOutRows}'
+                      '${s.cashDepositRows == 0 ? '' : ' \u00B7 Cash deposits ${s.cashDepositRows}'}'
                       '${s.alreadyPostedRows == 0 ? '' : ' \u00B7 Already posted ${s.alreadyPostedRows}'}'
                       '${check.isEmpty ? '' : ' \u00B7 $check'}',
                       style: theme.textTheme.bodySmall,

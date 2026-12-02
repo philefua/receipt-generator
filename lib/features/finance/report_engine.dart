@@ -86,6 +86,11 @@ class _Cash {
   final Map<String, int> inByMethod = {};
   final Map<String, int> outByMethod = {};
 
+  /// Cash banked between methods. A transfer is not cash in or out of the
+  /// business, so it is kept apart and never added to [net].
+  final Map<String, int> transferInByMethod = {};
+  final Map<String, int> transferOutByMethod = {};
+
   int get operatingIn => salesDeposits + balancePayments;
   int get operatingOut => expensesPaid + taxesRemitted;
   int get netOperating => operatingIn - operatingOut;
@@ -107,6 +112,16 @@ class _Cash {
     if (v == 0) return;
     final k = _key(method);
     outByMethod[k] = (outByMethod[k] ?? 0) + v;
+  }
+
+  /// Moves [v] from [from] to [to]. Both sides change by the same amount, so
+  /// the total across methods does not.
+  void addTransfer(String from, String to, int v) {
+    if (v <= 0) return;
+    final f = _key(from);
+    final t = _key(to);
+    transferOutByMethod[f] = (transferOutByMethod[f] ?? 0) + v;
+    transferInByMethod[t] = (transferInByMethod[t] ?? 0) + v;
   }
 }
 
@@ -258,6 +273,14 @@ class _Builder {
       c.principalRepaid += r.principalMinor;
       c.interestPaid += r.interestMinor;
       c.addOut(p.paymentMethod, r.principalMinor + r.interestMinor);
+    }
+
+    // Cash banked: money moves from Cash to the bank method. It is not a sale
+    // and not an expense, so it stays out of every cash-in and cash-out total
+    // and only shows in the per-method table.
+    for (final o in input.pettyCashOuts) {
+      if (o.voided || !o.banked || !_in(o.date, from, to)) continue;
+      c.addTransfer(pettyCashPaidFrom, o.toMethod, o.amountMinor);
     }
     return c;
   }
@@ -437,7 +460,12 @@ class _Builder {
     } else if (!base.isAfter(period.dayBefore)) {
       opening += _cashBetween(base, period.dayBefore).net;
     }
-    final methods = {...cash.inByMethod.keys, ...cash.outByMethod.keys}.toList()
+    final methods = {
+      ...cash.inByMethod.keys,
+      ...cash.outByMethod.keys,
+      ...cash.transferInByMethod.keys,
+      ...cash.transferOutByMethod.keys,
+    }.toList()
       ..sort();
     final cashflow = CashflowSection(
       openingBalanceMinor: opening,
@@ -464,6 +492,8 @@ class _Builder {
             method: m,
             inMinor: cash.inByMethod[m] ?? 0,
             outMinor: cash.outByMethod[m] ?? 0,
+            transferInMinor: cash.transferInByMethod[m] ?? 0,
+            transferOutMinor: cash.transferOutByMethod[m] ?? 0,
           ),
       ],
       openingCashAfterPeriodStart: afterStart,

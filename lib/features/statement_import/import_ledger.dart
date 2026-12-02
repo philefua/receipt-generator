@@ -22,7 +22,8 @@ String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
 /// amount. The value is the id of the record that was created, or several ids
 /// joined by commas when one debit was split into several records (expenses
 /// `exp_...` and a loan repayment `lt_...`). A cash withdrawal posted to
-/// petty cash is a top-up `pc_...` and makes no expense.
+/// petty cash is a top-up `pc_...` and makes no expense. A bank credit marked
+/// as a cash deposit is a banked cash-out `po_...` and makes no income.
 ///
 /// A row counts as "already posted" while at least one of its records still
 /// exists and is not voided. Voiding all of them frees the statement row to
@@ -45,7 +46,8 @@ class ImportLedger {
   static const String loanRepaymentPrefix = 'lt_';
 
   static bool _recordIsLive(String id) {
-    if (id.startsWith(PettyCashRepository.idPrefix)) {
+    if (id.startsWith(PettyCashRepository.idPrefix) ||
+        id.startsWith(PettyCashRepository.outIdPrefix)) {
       return PettyCashRepository.instance.isLive(id);
     }
     if (id.startsWith(loanRepaymentPrefix)) {

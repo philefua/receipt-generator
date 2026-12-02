@@ -20,6 +20,10 @@ class ImportBatch {
   /// Ids of the petty cash top-ups this import saved, from rows marked as a
   /// cash withdrawal (empty for older imports).
   final List<String> pettyCashIds;
+
+  /// Ids of the banked cash-outs this import saved, from credits marked as a
+  /// cash deposit (empty for older imports).
+  final List<String> cashOutIds;
   final double total;
 
   /// Set once the import was undone (its expenses voided).
@@ -33,6 +37,7 @@ class ImportBatch {
     required this.expenseIds,
     this.loanRepaymentIds = const [],
     this.pettyCashIds = const [],
+    this.cashOutIds = const [],
     required this.total,
     this.undoneAt,
   });
@@ -49,6 +54,7 @@ class ImportBatch {
         expenseIds: expenseIds,
         loanRepaymentIds: loanRepaymentIds,
         pettyCashIds: pettyCashIds,
+        cashOutIds: cashOutIds,
         total: total,
         undoneAt: at,
       );
@@ -61,6 +67,7 @@ class ImportBatch {
         'expenseIds': expenseIds,
         if (loanRepaymentIds.isNotEmpty) 'loanRepaymentIds': loanRepaymentIds,
         if (pettyCashIds.isNotEmpty) 'pettyCashIds': pettyCashIds,
+        if (cashOutIds.isNotEmpty) 'cashOutIds': cashOutIds,
         'total': total,
         if (undoneAt != null) 'undoneAt': undoneAt!.toIso8601String(),
       });
@@ -80,6 +87,7 @@ class ImportBatch {
       if (ids is! List || total is! num) return null;
       final repayIds = j['loanRepaymentIds'];
       final pettyIds = j['pettyCashIds'];
+      final outIds = j['cashOutIds'];
       final undone = j['undoneAt'];
       return ImportBatch(
         id: id,
@@ -98,6 +106,11 @@ class ImportBatch {
         pettyCashIds: [
           if (pettyIds is List)
             for (final e in pettyIds)
+              if (e is String) e,
+        ],
+        cashOutIds: [
+          if (outIds is List)
+            for (final e in outIds)
               if (e is String) e,
         ],
         total: total.toDouble(),
