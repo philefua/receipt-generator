@@ -45,6 +45,47 @@ class TopUpBatchResult {
   bool get ok => error == null;
 }
 
+/// One cash-out to be saved in a batch, for
+/// [PettyCashRepository.addCashOutsBatch].
+class CashOutDraft {
+  final DateTime date;
+  final double amount;
+  final String reason;
+  final String note;
+
+  /// For banked cash: the "paid from" option the cash went into.
+  final String toMethod;
+
+  /// True for a cash-out made by the statement importer.
+  final bool fromImport;
+
+  const CashOutDraft({
+    required this.date,
+    required this.amount,
+    required this.reason,
+    this.note = '',
+    this.toMethod = '',
+    this.fromImport = false,
+  });
+}
+
+/// The outcome of [PettyCashRepository.addCashOutsBatch].
+class CashOutBatchResult {
+  /// A message for the user, or null when everything was saved.
+  final String? error;
+
+  /// Ids of the saved cash-outs, in the same order as the drafts.
+  final List<String> ids;
+
+  const CashOutBatchResult.failed(String message)
+      : error = message,
+        ids = const [];
+
+  const CashOutBatchResult.saved(this.ids) : error = null;
+
+  bool get ok => error == null;
+}
+
 /// Reads and writes petty cash top-ups. Uses only the `hive` package so it can
 /// be tested directly. Rules enforced here, not only in the screens:
 ///  - amount above zero, rounded to 2 places
@@ -250,8 +291,16 @@ class PettyCashRepository {
     }
   }
 
-  /// True while the top-up exists and is not voided.
+  /// True while the top-up or cash-out exists and is not voided.
   bool isLive(String id) {
+    if (id.startsWith(outIdPrefix)) {
+      try {
+        final o = PettyCashCashOut.tryParse(box?.get(id));
+        return o != null && !o.isVoided;
+      } catch (_) {
+        return false;
+      }
+    }
     final t = byId(id);
     return t != null && !t.isVoided;
   }
@@ -373,32 +422,77 @@ class PettyCashRepository {
     required double amount,
     required String reason,
     String note = '',
+    String toMethod = '',
+    DateTime? now,
+  }) async {
+    final r = await addCashOutsBatch(
+      [
+        CashOutDraft(
+          date: date,
+          amount: amount,
+          reason: reason,
+          note: note,
+          toMethod: toMethod,
+        ),
+      ],
+      now: now,
+    );
+    return r.error;
+  }
+
+  /// Saves several cash-outs at once, all or none: every draft is checked
+  /// first, and when any one fails nothing is saved.
+  Future<CashOutBatchResult> addCashOutsBatch(
+    List<CashOutDraft> drafts, {
     DateTime? now,
   }) async {
     final b = box;
-    if (b == null) return 'Petty cash is not available on this device.';
+    if (b == null) {
+      return const CashOutBatchResult.failed(
+          'Petty cash is not available on this device.');
+    }
+    if (drafts.isEmpty) {
+      return const CashOutBatchResult.failed('There is nothing to post.');
+    }
     final clock = now ?? DateTime.now();
-    final problem = problemWithCashOut(
-        date: date, amount: amount, reason: reason, note: note, today: clock);
-    if (problem != null) return problem;
     var stamp = clock.microsecondsSinceEpoch;
-    while (b.containsKey('$outIdPrefix$stamp')) {
+    final built = <PettyCashCashOut>[];
+    for (final d in drafts) {
+      final problem = problemWithCashOut(
+        date: d.date,
+        amount: d.amount,
+        reason: d.reason,
+        note: d.note,
+        today: clock,
+      );
+      if (problem != null) {
+        return CashOutBatchResult.failed(
+            drafts.length > 1 ? 'Nothing was posted. $problem' : problem);
+      }
+      while (b.containsKey('$outIdPrefix$stamp') ||
+          built.any((o) => o.id == '$outIdPrefix$stamp')) {
+        stamp++;
+      }
+      final id = '$outIdPrefix$stamp';
       stamp++;
+      built.add(PettyCashCashOut(
+        id: id,
+        date: dateOnly(d.date),
+        createdAt: clock,
+        amountMinor: toMinor(double.parse(d.amount.toStringAsFixed(2))),
+        reason: d.reason,
+        note: d.note.trim(),
+        toMethod: d.toMethod.trim(),
+        fromImport: d.fromImport,
+      ));
     }
-    final record = PettyCashCashOut(
-      id: '$outIdPrefix$stamp',
-      date: dateOnly(date),
-      createdAt: clock,
-      amountMinor: toMinor(double.parse(amount.toStringAsFixed(2))),
-      reason: reason,
-      note: note.trim(),
-    );
     try {
-      await b.put(record.id, record.toJsonString());
+      await b.putAll({for (final o in built) o.id: o.toJsonString()});
     } catch (_) {
-      return 'The cash-out could not be saved on this device.';
+      return const CashOutBatchResult.failed(
+          'Nothing was posted. The cash-out could not be saved on this device.');
     }
-    return null;
+    return CashOutBatchResult.saved([for (final o in built) o.id]);
   }
 
   /// Voids a cash-out. The reason is required. The record stays in storage and

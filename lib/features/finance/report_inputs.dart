@@ -127,10 +127,20 @@ class ReportPettyCashOut {
   final int amountMinor;
   final bool voided;
 
+  /// True when the cash was banked. Banked cash is a move from Cash to a bank
+  /// method, so the Cashflow shows it as a transfer between the two (never as
+  /// cash in or cash out).
+  final bool banked;
+
+  /// The "paid from" option the cash went into. Empty when not recorded.
+  final String toMethod;
+
   const ReportPettyCashOut({
     required this.date,
     required this.amountMinor,
     this.voided = false,
+    this.banked = false,
+    this.toMethod = '',
   });
 }
 

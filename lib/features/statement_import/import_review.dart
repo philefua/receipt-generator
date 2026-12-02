@@ -140,7 +140,26 @@ class LeftOutRow {
   final ParsedTxn txn;
   final String reason;
 
-  const LeftOutRow(this.txn, this.reason);
+  /// The user marked this credit as cash banked from the till or float. It
+  /// posts a banked cash-out (cash down, bank up) and no income: the sale was
+  /// already counted when the customer paid in cash.
+  final bool cashDeposit;
+
+  /// An earlier import already posted this row, and that record is still
+  /// there and not voided.
+  final bool alreadyPosted;
+
+  const LeftOutRow(
+    this.txn,
+    this.reason, {
+    this.cashDeposit = false,
+    this.alreadyPosted = false,
+  });
+
+  /// Only plain money in can be a cash deposit. A reversal or an ignored row
+  /// cannot, and neither can a debit.
+  bool get canBeDeposit =>
+      txn.isCredit && txn.kind == TxnKind.inflow && !alreadyPosted;
 
   DateTime get date => txn.date;
   double get amount => txn.isDebit ? txn.debit : txn.credit;
@@ -187,6 +206,11 @@ class ReviewSummary {
   final int pettyCashRows;
   final double pettyCashTotal;
 
+  /// Credits marked as a cash deposit (not posted before), and their total.
+  /// They post a banked cash-out, not income and not an expense.
+  final int cashDepositRows;
+  final double cashDepositTotal;
+
   const ReviewSummary({
     required this.totalRows,
     required this.selectedRows,
@@ -201,6 +225,8 @@ class ReviewSummary {
     this.repaymentTotal = 0,
     this.pettyCashRows = 0,
     this.pettyCashTotal = 0,
+    this.cashDepositRows = 0,
+    this.cashDepositTotal = 0,
   });
 }
 
@@ -215,6 +241,14 @@ ReviewSummary summarizeReview(ReviewBuild build) {
   var repayKobo = 0;
   var pettyRows = 0;
   var pettyKobo = 0;
+  var depositRows = 0;
+  var depositKobo = 0;
+  for (final l in build.leftOut) {
+    if (l.cashDeposit && !l.alreadyPosted) {
+      depositRows++;
+      depositKobo += _kobo(l.txn.credit);
+    }
+  }
   for (final r in build.rows) {
     if (r.selected) {
       selected++;
@@ -253,6 +287,8 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     repaymentTotal: _money(repayKobo),
     pettyCashRows: pettyRows,
     pettyCashTotal: _money(pettyKobo),
+    cashDepositRows: depositRows,
+    cashDepositTotal: _money(depositKobo),
   );
 }
 
@@ -424,6 +460,7 @@ ReviewBuild buildReview({
   Map<String, RowSplit> splitOverrides = const {},
   List<LoanChoice> loans = const [],
   Set<String> pettyCashRows = const {},
+  Set<int> cashDepositIndexes = const {},
 }) {
   bool usable(String? id) =>
       id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
@@ -516,7 +553,16 @@ ReviewBuild buildReview({
     } else if (k == TxnKind.fee) {
       // Shown with its transfer, or on its own, below.
     } else {
-      leftOut.add(LeftOutRow(t, _leftOutReason(t)));
+      final posted = alreadyPosted.contains(t.index);
+      leftOut.add(LeftOutRow(
+        t,
+        posted ? 'Already posted as a cash deposit' : _leftOutReason(t),
+        cashDeposit: !posted &&
+            cashDepositIndexes.contains(t.index) &&
+            t.isCredit &&
+            t.kind == TxnKind.inflow,
+        alreadyPosted: posted,
+      ));
     }
   }
 

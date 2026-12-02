@@ -29,6 +29,15 @@ class PettyCashCashOut {
   final String reason;
   final String note;
 
+  /// For cash banked ([CashOutReason.banked]): the "paid from" option the cash
+  /// went into (for example Bank transfer), so the Cashflow can show the
+  /// banking as a move between two methods. Empty when not recorded.
+  final String toMethod;
+
+  /// Set when the cash-out came from a bank statement import (a credit marked
+  /// as a cash deposit).
+  final bool fromImport;
+
   final DateTime? voidedAt;
   final String? voidReason;
 
@@ -39,6 +48,8 @@ class PettyCashCashOut {
     required this.amountMinor,
     required this.reason,
     this.note = '',
+    this.toMethod = '',
+    this.fromImport = false,
     this.voidedAt,
     this.voidReason,
   });
@@ -53,6 +64,8 @@ class PettyCashCashOut {
         amountMinor: amountMinor,
         reason: reason,
         note: note,
+        toMethod: toMethod,
+        fromImport: fromImport,
         voidedAt: at,
         voidReason: why,
       );
@@ -73,6 +86,8 @@ class PettyCashCashOut {
         'amountMinor': amountMinor,
         'reason': reason,
         if (note.isNotEmpty) 'note': note,
+        if (toMethod.isNotEmpty) 'toMethod': toMethod,
+        if (fromImport) 'fromImport': true,
         if (voidedAt != null) 'voidedAt': voidedAt!.toIso8601String(),
         if (voidReason != null) 'voidReason': voidReason,
       });
@@ -103,6 +118,8 @@ class PettyCashCashOut {
         amountMinor: minor,
         reason: reason,
         note: j['note'] is String ? j['note'] as String : '',
+        toMethod: j['toMethod'] is String ? j['toMethod'] as String : '',
+        fromImport: j['fromImport'] == true,
         voidedAt: voidedAt is String ? DateTime.tryParse(voidedAt) : null,
         voidReason: why is String ? why : null,
       );

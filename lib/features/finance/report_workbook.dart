@@ -689,7 +689,7 @@ class _Builder {
   // ---- Cashflow ----------------------------------------------------------------
 
   void _cashflow(_Sh w) {
-    w.widths([52, 20, 20, 20]);
+    w.widths([52, 20, 20, 20, 20]);
     final c = d.cashflow;
     final l = _Lines(w, _title(w, 'Cashflow'));
     l.textLine('Cash basis: money counted on the day it moved.', style: s.sub);
@@ -754,13 +754,39 @@ class _Builder {
 
     var r = l.row;
     w.text(0, r++, 'By payment method', style: s.heading);
-    w.headers(r++, ['Method', 'Cash in', 'Cash out', 'Net']);
+    // Cash banked is a move between two methods (Cash down, the bank up by the
+    // same amount). It has its own column so it is not mistaken for cash in or
+    // out, and the Net column of all methods still adds up to the net movement.
+    final hasTransfers = c.byMethod
+        .any((m) => m.transferInMinor != 0 || m.transferOutMinor != 0);
+    w.headers(r++, [
+      'Method',
+      'Cash in',
+      'Cash out',
+      if (hasTransfers) 'Banked in / (out)',
+      'Net',
+    ]);
     for (final m in c.byMethod) {
       w.text(0, r, m.method);
       w.money(1, r, m.inMinor);
       w.money(2, r, m.outMinor);
-      w.formula(3, r, '${_Sh.a1(1, r)}-${_Sh.a1(2, r)}');
+      if (hasTransfers) {
+        w.money(3, r, m.transfersNetMinor);
+        w.formula(
+            4, r, '${_Sh.a1(1, r)}-${_Sh.a1(2, r)}+${_Sh.a1(3, r)}');
+      } else {
+        w.formula(3, r, '${_Sh.a1(1, r)}-${_Sh.a1(2, r)}');
+      }
       r++;
+    }
+    if (hasTransfers) {
+      w.text(
+          0,
+          r,
+          'Banked cash moves money from Cash to the bank. It is not income, '
+          'not an expense and not cash in or out of the business, so it is '
+          'left out of the totals above.',
+          style: s.sub);
     }
   }
 
