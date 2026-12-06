@@ -5,7 +5,9 @@ import 'balance_repository.dart';
 import 'expense_repository.dart';
 import 'expense_totals.dart';
 import 'finance_boxes.dart';
+import 'fund_math.dart' show fundFloatEntries;
 import 'models/asset.dart';
+import 'models/fund_entry.dart';
 import 'models/loan.dart';
 import 'models/loan_transaction.dart';
 import 'models/petty_cash_out.dart';
@@ -544,6 +546,23 @@ class PettyCashRepository {
     }
   }
 
+  /// Director/Shareholder Funds entries, read straight from their box so this
+  /// repository does not depend on the funds repository. Empty when the box is
+  /// not open.
+  List<FundEntry> _fundEntries() {
+    try {
+      if (!Hive.isBoxOpen(FinanceBoxes.fundsBox)) return const [];
+      final out = <FundEntry>[];
+      for (final v in Hive.box<dynamic>(FinanceBoxes.fundsBox).values) {
+        final e = FundEntry.tryParse(v);
+        if (e != null) out.add(e);
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// Loans received in Cash.
   List<FloatEntry> _cashLoansReceived() => [
         for (final l in _values<Loan>(FinanceBoxes.loansBox))
@@ -583,12 +602,19 @@ class PettyCashRepository {
     if (box == null) return null;
     final expenses = ExpenseRepository.instance.box;
     if (expenses == null) return null;
+    final fundEntries = _fundEntries();
     return floatBalanceMinor(
       topUps: [for (final t in all()) t.floatEntry],
       cashSales: cashSales(),
       cashOuts: [for (final o in allCashOuts()) o.floatEntry],
-      otherCashIn: floatEntriesSince(autoSalesFrom, _cashLoansReceived()),
-      otherCashOut: floatEntriesSince(autoSalesFrom, _cashAssetsAndRepayments()),
+      otherCashIn: floatEntriesSince(autoSalesFrom, [
+        ..._cashLoansReceived(),
+        ...fundFloatEntries(fundEntries, moneyIn: true),
+      ]),
+      otherCashOut: floatEntriesSince(autoSalesFrom, [
+        ..._cashAssetsAndRepayments(),
+        ...fundFloatEntries(fundEntries, moneyIn: false),
+      ]),
       cashExpenses: [
         for (final e in expenses.values)
           if (drawsOnPettyCash(e.paidFrom))

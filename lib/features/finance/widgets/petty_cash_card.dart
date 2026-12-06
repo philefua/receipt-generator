@@ -147,9 +147,9 @@ class PettyCashCard extends StatelessWidget {
                 if (!started)
                   Text(
                     'Petty cash has not been started. Add the cash you set '
-                    'aside. After that, cash sales and loans received in Cash '
-                    'are added automatically, and anything paid in Cash draws '
-                    'it down.',
+                    'aside. After that, cash sales, loans received in Cash and '
+                    'director or shareholder money paid in Cash are added '
+                    'automatically, and anything paid in Cash draws it down.',
                     style: theme.textTheme.bodyMedium,
                   )
                 else if (balance != null) ...[

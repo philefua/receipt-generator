@@ -5,7 +5,9 @@
 // "as of" a day includes that day.
 
 import 'models/date_text.dart';
+import 'models/fund_account.dart';
 import 'models/fund_entry.dart';
+import 'petty_cash_math.dart';
 
 /// The entries that count: everything not voided.
 List<FundEntry> liveFundEntries(Iterable<FundEntry> entries) =>
@@ -234,3 +236,33 @@ String? sharesOverCapitalWarning(
   return 'Money received for shares is more than the share capital in the '
       'people register. Check the shareholdings.';
 }
+
+/// True when [e] moves the petty cash float by itself: money that went into or
+/// out of the built-in Cash account.
+///
+/// Loans from an owner and their repayments are left out on purpose. They go
+/// through the Loans register, and the register already moves the float for
+/// loans received and repaid in Cash, so counting them here too would move the
+/// float twice. An entry on a bank account never moves the float, and a
+/// non-cash asset has no account.
+bool movesPettyCashFloat(FundEntry e) =>
+    e.accountId == FundAccount.cashId &&
+    e.kind != FundKind.directorLoan &&
+    e.kind != FundKind.loanRepayment &&
+    (FundKind.isMoneyIn(e.kind) || FundKind.isMoneyOut(e.kind));
+
+/// The petty cash movements made by owner-fund entries: money in when
+/// [moneyIn] is true, money out when it is false. Voided entries are returned
+/// with their voided flag set, so the float skips them. Take the result to
+/// `otherCashIn` or `otherCashOut` of `floatBalanceMinor`, through
+/// `floatEntriesSince`.
+List<FloatEntry> fundFloatEntries(
+  Iterable<FundEntry> entries, {
+  required bool moneyIn,
+}) =>
+    [
+      for (final e in entries)
+        if (movesPettyCashFloat(e) &&
+            (moneyIn ? FundKind.isMoneyIn(e.kind) : FundKind.isMoneyOut(e.kind)))
+          FloatEntry(date: e.date, amountMinor: e.amountMinor, voided: e.isVoided),
+    ];

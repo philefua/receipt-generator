@@ -256,6 +256,13 @@ class ReportInput {
   /// null when petty cash was never started (then no cash sales count).
   final DateTime? pettyCashAutoFrom;
 
+  /// Money that Director/Shareholder Funds entries put into, and took out of,
+  /// the Cash account (see fundFloatEntries). Feeds the petty cash balance
+  /// only. Loans from an owner are not here: the Loans register moves the
+  /// float for those.
+  final List<FloatEntry> fundCashIn;
+  final List<FloatEntry> fundCashOut;
+
   /// The result of matching old typed balance receipts to their sales, from
   /// [LegacyBalanceResolver.resolve].
   final LegacyResolution legacy;
@@ -272,6 +279,8 @@ class ReportInput {
     this.pettyCash = const [],
     this.pettyCashOuts = const [],
     this.pettyCashAutoFrom,
+    this.fundCashIn = const [],
+    this.fundCashOut = const [],
     this.legacy = const LegacyResolution(entries: [], baseOutstanding: {}),
   });
 }

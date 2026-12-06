@@ -858,6 +858,7 @@ class _Builder {
             FloatEntry(date: x.date, amountMinor: x.amountMinor, voided: x.voided),
       ],
       otherCashIn: floatEntriesSince(input.pettyCashAutoFrom, [
+        ...input.fundCashIn,
         for (final l in input.loans)
           if (!l.spec.voided &&
               !l.isOpeningBalance &&
@@ -866,6 +867,7 @@ class _Builder {
                 date: l.spec.dateReceived, amountMinor: l.spec.principalMinor),
       ]),
       otherCashOut: floatEntriesSince(input.pettyCashAutoFrom, [
+        ...input.fundCashOut,
         for (final a in input.assets)
           if (!a.spec.voided &&
               !a.isOpeningBalance &&

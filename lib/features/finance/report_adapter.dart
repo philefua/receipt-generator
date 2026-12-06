@@ -6,6 +6,8 @@ import 'balance_math.dart';
 import 'balance_repository.dart';
 import 'finance_boxes.dart';
 import 'finance_repository.dart';
+import 'fund_math.dart' show fundFloatEntries;
+import 'funds_repository.dart';
 import 'legacy_balance_resolver.dart';
 import 'loan_repository.dart';
 import 'petty_cash_repository.dart';
@@ -14,6 +16,7 @@ import 'models/asset_category.dart';
 import 'models/expense.dart';
 import 'models/expense_category.dart';
 import 'models/finance_settings.dart';
+import 'models/fund_entry.dart';
 import 'models/loan.dart';
 import 'models/loan_transaction.dart';
 import 'models/petty_cash_out.dart';
@@ -82,6 +85,7 @@ class ReportAdapter {
       pettyCash: PettyCashRepository.instance.all(),
       pettyCashOuts: PettyCashRepository.instance.allCashOuts(),
       pettyCashAutoFrom: PettyCashRepository.instance.autoSalesFrom,
+      fundEntries: FundsRepository.instance.all(),
     );
   }
 
@@ -113,6 +117,7 @@ class ReportAdapter {
     List<PettyCashTopUp> pettyCash = const [],
     List<PettyCashCashOut> pettyCashOuts = const [],
     DateTime? pettyCashAutoFrom,
+    List<FundEntry> fundEntries = const [],
   }) {
     final reportReceipts = [for (final r in receipts) _receipt(r)];
 
@@ -225,6 +230,8 @@ class ReportAdapter {
           ),
       ],
       pettyCashAutoFrom: pettyCashAutoFrom,
+      fundCashIn: fundFloatEntries(fundEntries, moneyIn: true),
+      fundCashOut: fundFloatEntries(fundEntries, moneyIn: false),
       repayments: [
         for (final t in repayments)
           ReportRepayment(
