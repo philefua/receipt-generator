@@ -13,6 +13,7 @@ import '../models/fund_entry.dart';
 import '../models/owner_person.dart';
 import '../owners_repository.dart';
 import '../widgets/account_picker.dart';
+import 'owner_cash_outs_page.dart';
 
 /// Manager-only: the owner funds screen. For a limited company it is
 /// Director/Shareholder Funds (loans, money for shares, grants, repayments,
@@ -115,6 +116,30 @@ class _FundsPageState extends State<FundsPage> {
   }
 
   // ---- parts of the screen ---------------------------------------------------
+
+  /// A way into the list of cash the owner took out of petty cash, with how
+  /// many of those are still to be classified. Hidden when there are none.
+  Widget _ownerCashCard() {
+    final rows = _funds.ownerCashOuts();
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final open = rows.where((r) => r.entry == null).length;
+    return Card(
+      child: ListTile(
+        leading: Icon(open > 0 ? Icons.help_outline : Icons.check_circle,
+            color: open > 0 ? Theme.of(context).colorScheme.error : Colors.green),
+        title: const Text('Cash taken by owner'),
+        subtitle: Text(open > 0
+            ? '$open not classified yet. Tap to say what each was.'
+            : 'All classified.'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          await Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const OwnerCashOutsPage()));
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
 
   Widget _summaryCard(List<FundEntry> entries) {
     final today = DateTime.now();
@@ -224,6 +249,7 @@ class _FundsPageState extends State<FundsPage> {
       if (e.description.isNotEmpty) e.description,
       if (e.note.isNotEmpty) e.note,
       if (e.isLinkedToLoans) 'In the Loans list',
+      if (e.cashOutId.isNotEmpty) 'From cash taken by owner',
     ];
     final out = FundKind.isMoneyOut(e.kind);
     final sign = FundKind.needsAccount(e.kind) ? (out ? '-' : '+') : '';
@@ -308,10 +334,12 @@ class _FundsPageState extends State<FundsPage> {
           Text(
             'Record money and assets that the people behind the business put in or take out. '
             'Entries are never edited. If one is wrong, void it with a reason and enter it again. '
-            'Loans and repayments also appear in the Loans list, and money in or out of Cash changes petty cash.',
+            'Loans and repayments also appear in the Loans list, and money in or out of Cash changes petty cash. '
+            'Cash the owner took out of petty cash is classified under "Cash taken by owner".',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
+          _ownerCashCard(),
           _summaryCard(entries),
           _peopleCard(entries),
           const SizedBox(height: 8),

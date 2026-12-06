@@ -79,6 +79,15 @@ class FundKind {
   static bool usesLoansRegister(String k) =>
       k == directorLoan || k == loanRepayment;
 
+  /// The kinds cash the owner took out of petty cash can be classified as.
+  /// A loan repayment is not one of them: it goes through the Loans register
+  /// and moves the float itself, so enter it on the funds screen instead.
+  static const List<String> forCashTakenByOwner = [
+    drawings,
+    dividend,
+    directorAdvance,
+  ];
+
   /// True when the company receives money for this kind.
   static bool isMoneyIn(String k) =>
       k == directorLoan ||
@@ -225,6 +234,11 @@ class FundEntry {
   /// for every other kind, and for repayments saved before the link.
   final String loanTxnId;
 
+  /// The petty cash "Taken by owner" cash-out this entry classifies. The
+  /// cash-out already moved the float, so an entry with this set never moves
+  /// it again. Empty for every other entry.
+  final String cashOutId;
+
   final DateTime? voidedAt;
   final String? voidReason;
 
@@ -241,6 +255,7 @@ class FundEntry {
     this.note = '',
     this.loanId = '',
     this.loanTxnId = '',
+    this.cashOutId = '',
     this.voidedAt,
     this.voidReason,
   });
@@ -264,6 +279,7 @@ class FundEntry {
         note: note,
         loanId: loanId,
         loanTxnId: loanTxnId,
+        cashOutId: cashOutId,
         voidedAt: at,
         voidReason: reason,
       );
@@ -286,6 +302,7 @@ class FundEntry {
         if (note.isNotEmpty) 'note': note,
         if (loanId.isNotEmpty) 'loanId': loanId,
         if (loanTxnId.isNotEmpty) 'loanTxnId': loanTxnId,
+        if (cashOutId.isNotEmpty) 'cashOutId': cashOutId,
         if (voidedAt != null) 'voidedAt': voidedAt!.toIso8601String(),
         if (voidReason != null) 'voidReason': voidReason,
       });
@@ -322,6 +339,7 @@ class FundEntry {
         note: text('note'),
         loanId: text('loanId'),
         loanTxnId: text('loanTxnId'),
+        cashOutId: text('cashOutId'),
         voidedAt: voidedAt is String ? DateTime.tryParse(voidedAt) : null,
         voidReason: reason is String ? reason : null,
       );

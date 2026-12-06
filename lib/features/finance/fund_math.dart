@@ -243,10 +243,12 @@ String? sharesOverCapitalWarning(
 /// Loans from an owner and their repayments are left out on purpose. They go
 /// through the Loans register, and the register already moves the float for
 /// loans received and repaid in Cash, so counting them here too would move the
-/// float twice. An entry on a bank account never moves the float, and a
-/// non-cash asset has no account.
+/// float twice. An entry that classifies a "Taken by owner" cash-out is left
+/// out too: the cash-out already moved the float. An entry on a bank account
+/// never moves the float, and a non-cash asset has no account.
 bool movesPettyCashFloat(FundEntry e) =>
     e.accountId == FundAccount.cashId &&
+    e.cashOutId.isEmpty &&
     e.kind != FundKind.directorLoan &&
     e.kind != FundKind.loanRepayment &&
     (FundKind.isMoneyIn(e.kind) || FundKind.isMoneyOut(e.kind));

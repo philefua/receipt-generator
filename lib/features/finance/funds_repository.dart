@@ -12,8 +12,10 @@ import 'models/fund_entry.dart';
 import 'models/loan.dart';
 import 'models/loan_transaction.dart';
 import 'models/owner_person.dart';
+import 'models/petty_cash_out.dart';
 import 'owners_repository.dart';
-import 'petty_cash_math.dart' show pettyCashPaidFrom;
+import 'petty_cash_repository.dart';
+import 'petty_cash_math.dart' show CashOutReason, pettyCashPaidFrom;
 
 /// One entry to be saved, for [FundsRepository.add].
 class FundDraft {
@@ -33,6 +35,11 @@ class FundDraft {
   /// outstanding loan is used; with several, one must be chosen.
   final String loanId;
 
+  /// For classifying cash the owner took out of petty cash: the cash-out.
+  /// The kind, date and amount must then match it. See
+  /// [FundsRepository.add].
+  final String cashOutId;
+
   const FundDraft({
     required this.kind,
     required this.date,
@@ -43,6 +50,7 @@ class FundDraft {
     this.description = '',
     this.note = '',
     this.loanId = '',
+    this.cashOutId = '',
   });
 }
 
@@ -92,6 +100,11 @@ class FundSaveResult {
 ///  - voiding the entry voids the loan or repayment there too
 ///  - the register moves the petty cash float for these, so they are not
 ///    counted again here (see [movesPettyCashFloat])
+/// Cash the owner took out of petty cash can be classified (drawings,
+/// dividend or director advance): the entry is linked to the cash-out, which
+/// stays as it is and keeps moving the float, so the entry does not move it
+/// again. A cash-out can be classified once; voiding the entry puts it back
+/// in the list to classify.
 /// Either both records are saved or neither. Entries saved before the link
 /// have no loan id and stay as they were.
 class FundsRepository {
@@ -176,6 +189,65 @@ class FundsRepository {
     } catch (_) {
       return true;
     }
+  }
+
+  // ---- cash taken by the owner ----------------------------------------------
+
+  /// The ids of the cash-outs that a live entry classifies.
+  Set<String> classifiedCashOutIds() => {
+        for (final e in all())
+          if (!e.isVoided && e.cashOutId.isNotEmpty) e.cashOutId,
+      };
+
+  /// The live entry that classifies [cashOutId], or null.
+  FundEntry? classificationOf(String cashOutId) {
+    for (final e in all()) {
+      if (!e.isVoided && e.cashOutId == cashOutId) return e;
+    }
+    return null;
+  }
+
+  /// The "Taken by owner" cash-outs that are not voided, newest first, with
+  /// the entry that classifies each (null when not yet classified).
+  List<({PettyCashCashOut cashOut, FundEntry? entry})> ownerCashOuts() {
+    final entries = {
+      for (final e in all())
+        if (!e.isVoided && e.cashOutId.isNotEmpty) e.cashOutId: e,
+    };
+    return [
+      for (final o in PettyCashRepository.instance.allCashOuts())
+        if (!o.isVoided && o.reason == CashOutReason.ownerTook)
+          (cashOut: o, entry: entries[o.id]),
+    ];
+  }
+
+  String? _cashOutProblem(FundDraft d) {
+    final id = d.cashOutId.trim();
+    if (!FundKind.forCashTakenByOwner.contains(d.kind)) {
+      return 'Cash the owner took can be recorded as drawings, a dividend or '
+          'an advance to a director.';
+    }
+    PettyCashCashOut? out;
+    for (final o in PettyCashRepository.instance.allCashOuts()) {
+      if (o.id == id) out = o;
+    }
+    if (out == null) return 'That cash-out could not be found.';
+    if (out.isVoided) return 'That cash-out is voided.';
+    if (out.reason != CashOutReason.ownerTook) {
+      return 'That cash-out was not marked as taken by the owner.';
+    }
+    if (classificationOf(id) != null) {
+      return 'That cash-out is already classified. Void its entry first to '
+          'classify it again.';
+    }
+    if (d.accountId.trim() != FundAccount.cashId) {
+      return 'Cash the owner took came out of Cash (petty cash).';
+    }
+    if ((d.amount * 100).round() != out.amountMinor ||
+        dateOnly(d.date) != dateOnly(out.date)) {
+      return 'The amount and date must match the cash-out.';
+    }
+    return null;
   }
 
   // ---- loans register --------------------------------------------------------
@@ -311,6 +383,10 @@ class FundsRepository {
     if (personErr != null) return FundSaveResult.failed(personErr);
     final accountErr = _accountProblem(d, AccountsRepository.instance);
     if (accountErr != null) return FundSaveResult.failed(accountErr);
+    if (d.cashOutId.trim().isNotEmpty) {
+      final cashErr = _cashOutProblem(d);
+      if (cashErr != null) return FundSaveResult.failed(cashErr);
+    }
 
     var stamp = clock.microsecondsSinceEpoch;
     while (b.containsKey('$idPrefix$stamp')) {
@@ -329,6 +405,7 @@ class FundsRepository {
       description:
           FundKind.needsDescription(d.kind) ? d.description.trim() : '',
       note: d.note.trim(),
+      cashOutId: d.cashOutId.trim(),
     );
 
     final existing = all();
@@ -445,6 +522,7 @@ class FundsRepository {
         note: e.note,
         loanId: loanId,
         loanTxnId: loanTxnId,
+        cashOutId: e.cashOutId,
       );
 
   /// Voids an entry with a reason. Returns an error message, or null.
