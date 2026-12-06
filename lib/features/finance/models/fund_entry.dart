@@ -74,6 +74,11 @@ class FundKind {
 
   static bool isValid(String k) => all.contains(k);
 
+  /// True when the entry is also kept in the Loans register: an owner loan
+  /// creates a loan there and a repayment creates a repayment on it.
+  static bool usesLoansRegister(String k) =>
+      k == directorLoan || k == loanRepayment;
+
   /// True when the company receives money for this kind.
   static bool isMoneyIn(String k) =>
       k == directorLoan ||
@@ -211,6 +216,15 @@ class FundEntry {
   final String description;
   final String note;
 
+  /// The loan in the Loans register: the loan this entry created (a loan from
+  /// a person) or the loan it pays back (a loan repayment). Empty for every
+  /// other kind, and for loan entries saved before the register was linked.
+  final String loanId;
+
+  /// The repayment in the Loans register that a loan repayment created. Empty
+  /// for every other kind, and for repayments saved before the link.
+  final String loanTxnId;
+
   final DateTime? voidedAt;
   final String? voidReason;
 
@@ -225,9 +239,14 @@ class FundEntry {
     this.sourceName = '',
     this.description = '',
     this.note = '',
+    this.loanId = '',
+    this.loanTxnId = '',
     this.voidedAt,
     this.voidReason,
   });
+
+  /// True when the Loans register holds this entry's loan or repayment.
+  bool get isLinkedToLoans => loanId.isNotEmpty || loanTxnId.isNotEmpty;
 
   bool get isVoided => voidedAt != null;
   double get amount => amountMinor / 100.0;
@@ -243,6 +262,8 @@ class FundEntry {
         sourceName: sourceName,
         description: description,
         note: note,
+        loanId: loanId,
+        loanTxnId: loanTxnId,
         voidedAt: at,
         voidReason: reason,
       );
@@ -263,6 +284,8 @@ class FundEntry {
         if (sourceName.isNotEmpty) 'sourceName': sourceName,
         if (description.isNotEmpty) 'description': description,
         if (note.isNotEmpty) 'note': note,
+        if (loanId.isNotEmpty) 'loanId': loanId,
+        if (loanTxnId.isNotEmpty) 'loanTxnId': loanTxnId,
         if (voidedAt != null) 'voidedAt': voidedAt!.toIso8601String(),
         if (voidReason != null) 'voidReason': voidReason,
       });
@@ -297,6 +320,8 @@ class FundEntry {
         sourceName: text('sourceName'),
         description: text('description'),
         note: text('note'),
+        loanId: text('loanId'),
+        loanTxnId: text('loanTxnId'),
         voidedAt: voidedAt is String ? DateTime.tryParse(voidedAt) : null,
         voidReason: reason is String ? reason : null,
       );

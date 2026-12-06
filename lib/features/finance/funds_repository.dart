@@ -4,11 +4,16 @@ import 'accounts_repository.dart';
 import 'business_profile_repository.dart';
 import 'finance_boxes.dart';
 import 'fund_math.dart';
+import 'loan_repository.dart';
 import 'models/business_profile.dart';
 import 'models/date_text.dart';
+import 'models/fund_account.dart';
 import 'models/fund_entry.dart';
+import 'models/loan.dart';
+import 'models/loan_transaction.dart';
 import 'models/owner_person.dart';
 import 'owners_repository.dart';
+import 'petty_cash_math.dart' show pettyCashPaidFrom;
 
 /// One entry to be saved, for [FundsRepository.add].
 class FundDraft {
@@ -23,6 +28,11 @@ class FundDraft {
   final String description;
   final String note;
 
+  /// For a loan repayment: the loan being paid back (from
+  /// [FundsRepository.ownerLoansFor]). Left empty, the person's only
+  /// outstanding loan is used; with several, one must be chosen.
+  final String loanId;
+
   const FundDraft({
     required this.kind,
     required this.date,
@@ -32,6 +42,7 @@ class FundDraft {
     this.sourceName = '',
     this.description = '',
     this.note = '',
+    this.loanId = '',
   });
 }
 
@@ -73,8 +84,16 @@ class FundSaveResult {
 ///    reason. A loan or an advance cannot be voided while repayments or
 ///    returns depend on it.
 ///
-/// Nothing here moves the petty cash float or writes to the Loans register.
-/// That is Phase 2c.
+/// Loans and repayments go through the Loans register (Phase 2c part 2):
+///  - a loan from a person creates a loan there (lender type "owner", lender
+///    name the person's name) and the entry keeps the loan's id
+///  - a loan repayment creates a repayment on one of that person's loans, with
+///    no interest, and the entry keeps the loan's and the repayment's ids
+///  - voiding the entry voids the loan or repayment there too
+///  - the register moves the petty cash float for these, so they are not
+///    counted again here (see [movesPettyCashFloat])
+/// Either both records are saved or neither. Entries saved before the link
+/// have no loan id and stay as they were.
 class FundsRepository {
   FundsRepository._();
   static final FundsRepository instance = FundsRepository._();
@@ -157,6 +176,38 @@ class FundsRepository {
     } catch (_) {
       return true;
     }
+  }
+
+  // ---- loans register --------------------------------------------------------
+
+  /// What a loan or repayment is paid from or received into, as the Loans
+  /// register names it. Cash must be spelled the way the petty cash float
+  /// expects, because that is how the register decides to move the float.
+  String registerAccountName(String accountId) {
+    if (accountId == FundAccount.cashId) return pettyCashPaidFrom;
+    return AccountsRepository.instance.byId(accountId)?.name ?? '';
+  }
+
+  /// The loans from [personId] that still have something owed, oldest first.
+  /// These are the loans a repayment can be made against.
+  List<LoanSnapshot> ownerLoansFor(String personId) {
+    final loans = LoanRepository.instance;
+    final lb = loans.loanBox;
+    if (lb == null || personId.isEmpty) return const [];
+    final out = <LoanSnapshot>[];
+    for (final e in all()) {
+      if (e.isVoided ||
+          e.kind != FundKind.directorLoan ||
+          e.personId != personId ||
+          e.loanId.isEmpty) {
+        continue;
+      }
+      final loan = lb.get(e.loanId);
+      if (loan == null) continue;
+      final snap = loans.snapshot(loan);
+      if (snap.isActive) out.add(snap);
+    }
+    return out;
   }
 
   // ---- checks ----------------------------------------------------------------
@@ -266,7 +317,7 @@ class FundsRepository {
       stamp++;
     }
     final id = '$idPrefix$stamp';
-    final entry = FundEntry(
+    var entry = FundEntry(
       id: id,
       kind: d.kind,
       date: dateOnly(d.date),
@@ -310,14 +361,91 @@ class FundsRepository {
       );
     }
 
+    // The Loans register half. Saved first, so a refusal there stops the whole
+    // entry; undone below if the entry itself cannot be saved.
+    final loans = LoanRepository.instance;
+    String? newLoanId;
+    String? newTxnId;
+    if (d.kind == FundKind.directorLoan) {
+      if (loans.loanBox == null) {
+        return const FundSaveResult.failed(
+            'Loans are not available on this device.');
+      }
+      final person = owners.byId(entry.personId);
+      final r = await loans.saveLoan(
+        lenderName: person?.name ?? '',
+        lenderType: Loan.ownerLenderType,
+        dateReceived: entry.date,
+        principal: d.amount,
+        receivedInto: registerAccountName(entry.accountId),
+        notes: entry.note.isEmpty
+            ? 'Entered in owner funds'
+            : 'Entered in owner funds. ${entry.note}',
+        now: clock,
+      );
+      if (!r.ok) return FundSaveResult.failed(r.error!);
+      newLoanId = r.id;
+      entry = _withLoanLinks(entry, loanId: r.id!);
+    } else if (d.kind == FundKind.loanRepayment) {
+      final options = ownerLoansFor(entry.personId);
+      var target = d.loanId.trim();
+      if (target.isEmpty) {
+        if (options.length == 1) {
+          target = options.first.loan.id;
+        } else if (options.length > 1) {
+          return const FundSaveResult.failed(
+              'Choose which loan this repayment is for.');
+        }
+        // No loan in the register: an entry from before the link. It is saved
+        // on its own, as it always was.
+      } else if (!options.any((o) => o.loan.id == target)) {
+        return const FundSaveResult.failed(
+            'That loan is not one this person is still owed on.');
+      }
+      if (target.isNotEmpty) {
+        final r = await loans.saveRepayment(
+          loanId: target,
+          date: entry.date,
+          principalAmount: d.amount,
+          paymentMethod: registerAccountName(entry.accountId),
+          note: entry.note.isEmpty
+              ? 'Entered in owner funds'
+              : 'Entered in owner funds. ${entry.note}',
+          now: clock,
+        );
+        if (!r.ok) return FundSaveResult.failed(r.error!);
+        newTxnId = r.id;
+        entry = _withLoanLinks(entry, loanId: target, loanTxnId: r.id!);
+      }
+    }
+
     try {
       await b.put(id, entry.toJsonString());
     } catch (_) {
+      if (newTxnId != null) await loans.discardRepayment(newTxnId);
+      if (newLoanId != null) await loans.discardLoan(newLoanId);
       return const FundSaveResult.failed(
           'Could not save the entry. Please try again.');
     }
     return FundSaveResult.saved(id, warning: warning);
   }
+
+  FundEntry _withLoanLinks(FundEntry e,
+          {required String loanId, String loanTxnId = ''}) =>
+      FundEntry(
+        id: e.id,
+        kind: e.kind,
+        date: e.date,
+        createdAt: e.createdAt,
+        amountMinor: e.amountMinor,
+        personId: e.personId,
+        accountId: e.accountId,
+        sourceName: e.sourceName,
+        description: e.description,
+        note: e.note,
+        loanId: loanId,
+        loanTxnId: loanTxnId,
+      );
 
   /// Voids an entry with a reason. Returns an error message, or null.
   Future<String?> voidEntry(String id, String reason, {DateTime? now}) async {
@@ -349,9 +477,35 @@ class FundsRepository {
             'dated from ${ymd(bad)} first.';
       }
     }
+
+    // The Loans register half, voided first so a refusal there stops the
+    // whole void; put back below if the entry itself cannot be saved.
+    final loans = LoanRepository.instance;
+    final note = 'Owner funds entry voided: $clean';
+    Loan? voidedLoan;
+    LoanTransaction? voidedTxn;
+    if (e.kind == FundKind.directorLoan && e.loanId.isNotEmpty) {
+      final loan = loans.loanBox?.get(e.loanId);
+      if (loan != null && loan.voidedAt == null) {
+        final err = await loans.voidLoan(loan, note, now: clock);
+        if (err != null) return err;
+        voidedLoan = loan;
+      }
+    }
+    if (e.kind == FundKind.loanRepayment && e.loanTxnId.isNotEmpty) {
+      final t = loans.transactionBox?.get(e.loanTxnId);
+      if (t != null && t.voidedAt == null) {
+        final err = await loans.voidRepayment(t, note, now: clock);
+        if (err != null) return err;
+        voidedTxn = t;
+      }
+    }
+
     try {
       await b.put(id, voided.toJsonString());
     } catch (_) {
+      if (voidedLoan != null) await loans.unvoidLoan(voidedLoan);
+      if (voidedTxn != null) await loans.unvoidRepayment(voidedTxn);
       return 'Could not void the entry. Please try again.';
     }
     return null;

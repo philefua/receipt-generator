@@ -120,7 +120,19 @@ class LoanDetailPage extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 12),
-        if (!voided)
+        if (!voided && loan.isOwnerLoan)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(
+                'This loan is from an owner, director, shareholder or partner. '
+                'Repayments and voiding are done in Director/Shareholder Funds '
+                '(Owner Funds or Partner Funds), so the two lists always agree.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          ),
+        if (!voided && !loan.isOwnerLoan)
           Row(
             children: [
               Expanded(
@@ -148,7 +160,8 @@ class LoanDetailPage extends StatelessWidget {
             child: Column(
               children: [
                 for (final t in repayments)
-                  _repaymentTile(context, t, fmt, dayFmt),
+                  _repaymentTile(context, t, fmt, dayFmt,
+                      canVoid: !loan.isOwnerLoan),
               ],
             ),
           ),
@@ -172,7 +185,8 @@ class LoanDetailPage extends StatelessWidget {
   }
 
   Widget _repaymentTile(BuildContext context, LoanTransaction t,
-      String Function(int) fmt, DateFormat dayFmt) {
+      String Function(int) fmt, DateFormat dayFmt,
+      {bool canVoid = true}) {
     final voided = t.voidedAt != null;
     final struck =
         voided ? const TextStyle(decoration: TextDecoration.lineThrough) : null;
@@ -189,7 +203,7 @@ class LoanDetailPage extends StatelessWidget {
         if (voided) 'Voided: ${t.voidReason ?? ''}',
       ].join(' · ')),
       isThreeLine: voided,
-      trailing: voided
+      trailing: (voided || !canVoid)
           ? null
           : TextButton(
               onPressed: () => _showVoidRepayment(context, t),

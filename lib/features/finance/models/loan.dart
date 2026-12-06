@@ -75,4 +75,15 @@ class Loan extends HiveObject {
   });
 
   static const List<String> lenderTypes = ['bank', 'individual', 'cooperative', 'other'];
+
+  /// The lender type of a loan from an owner, director, shareholder or partner.
+  /// It is not in [lenderTypes], so the Add Loan form never offers it: such
+  /// loans are entered in Director/Shareholder Funds, which creates the loan
+  /// here and keeps the two in step.
+  static const String ownerLenderType = 'owner';
+
+  /// Every lender type a stored loan can have.
+  static const List<String> allLenderTypes = [...lenderTypes, ownerLenderType];
+
+  bool get isOwnerLoan => lenderType == ownerLenderType;
 }

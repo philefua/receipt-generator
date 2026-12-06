@@ -22,8 +22,9 @@ import '../widgets/account_picker.dart';
 /// Manager Backend, behind the password.
 ///
 /// Nothing here is edited or deleted. A mistake is voided with a reason and
-/// entered again. Phase 2b only records and shows these entries: it does not
-/// move the petty cash float and does not write to the Loans register.
+/// entered again. Loans from a person and their repayments are also kept in
+/// the Loans list (as loans from an owner), which is also what moves petty
+/// cash for money paid in Cash; voiding here voids them there too.
 class FundsPage extends StatefulWidget {
   const FundsPage({super.key});
 
@@ -222,6 +223,7 @@ class _FundsPageState extends State<FundsPage> {
       if (e.accountId.isNotEmpty) _accounts.nameOf(e.accountId),
       if (e.description.isNotEmpty) e.description,
       if (e.note.isNotEmpty) e.note,
+      if (e.isLinkedToLoans) 'In the Loans list',
     ];
     final out = FundKind.isMoneyOut(e.kind);
     final sign = FundKind.needsAccount(e.kind) ? (out ? '-' : '+') : '';
@@ -306,7 +308,7 @@ class _FundsPageState extends State<FundsPage> {
           Text(
             'Record money and assets that the people behind the business put in or take out. '
             'Entries are never edited. If one is wrong, void it with a reason and enter it again. '
-            'These entries do not change petty cash or the Loans list yet.',
+            'Loans and repayments also appear in the Loans list, and money in or out of Cash changes petty cash.',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
@@ -350,6 +352,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
   DateTime _date = onlyDate(DateTime.now());
   String? _personId;
   String? _accountId;
+  String? _loanId;
   String? _error;
   bool _saving = false;
 
@@ -410,6 +413,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       sourceName: _sourceCtl.text,
       description: _descCtl.text,
       note: _noteCtl.text,
+      loanId: kind == FundKind.loanRepayment ? (_loanId ?? '') : '',
     ));
     if (!mounted) return;
     if (!r.ok) {
@@ -420,6 +424,36 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       return;
     }
     Navigator.of(context).pop(r);
+  }
+
+  /// Which loan a repayment is for. Shown once a person is chosen and that
+  /// person has loans in the Loans list that are still owed. With only one,
+  /// it is used on its own; with several the manager picks.
+  Widget _loanPicker() {
+    final pid = _personId;
+    if (pid == null || pid.isEmpty) return const SizedBox.shrink();
+    final loans = _funds.ownerLoansFor(pid);
+    if (loans.length < 2) return const SizedBox.shrink();
+    final money = NumberFormat('#,##0.00');
+    final sym = widget.symbol.isEmpty ? '' : '${widget.symbol} ';
+    return DropdownButtonFormField<String>(
+      key: ValueKey('loan_$pid'),
+      initialValue: _loanId,
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: 'Which loan is this for?'),
+      items: [
+        for (final s in loans)
+          DropdownMenuItem(
+            value: s.loan.id,
+            child: Text(
+              '${ymd(s.loan.dateReceived)}, $sym${money.format(s.loan.principal)} '
+              '(still owed $sym${money.format(s.outstandingMinor / 100)})',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: (v) => setState(() => _loanId = v),
+    );
   }
 
   @override
@@ -446,6 +480,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
               onChanged: (v) => setState(() {
                 _kind = v;
                 _personId = null;
+                _loanId = null;
                 _error = null;
               }),
             ),
@@ -481,8 +516,12 @@ class _AddFundDialogState extends State<_AddFundDialog> {
                   for (final p in people)
                     DropdownMenuItem(value: p.id, child: Text(p.name)),
                 ],
-                onChanged: (v) => setState(() => _personId = v),
+                onChanged: (v) => setState(() {
+                  _personId = v;
+                  _loanId = null;
+                }),
               ),
+            if (kind == FundKind.loanRepayment) _loanPicker(),
             if (kind == FundKind.outsideGrant)
               TextField(
                 controller: _sourceCtl,

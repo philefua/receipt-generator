@@ -50,6 +50,21 @@ class RepaymentDraft {
   });
 }
 
+/// The outcome of [LoanRepository.saveLoan] and [LoanRepository.saveRepayment]:
+/// the id of what was saved, or a message for the user.
+class LoanSaveResult {
+  final String? error;
+  final String? id;
+
+  const LoanSaveResult.failed(String message)
+      : error = message,
+        id = null;
+
+  const LoanSaveResult.saved(this.id) : error = null;
+
+  bool get ok => error == null;
+}
+
 /// The outcome of [LoanRepository.addRepaymentsBatch].
 class RepaymentBatchResult {
   /// A message for the user, or null when everything was saved.
@@ -190,15 +205,45 @@ class LoanRepository {
     String notes = '',
     bool isOpeningBalance = false,
     DateTime? now,
+  }) async =>
+      (await saveLoan(
+        lenderName: lenderName,
+        lenderType: lenderType,
+        dateReceived: dateReceived,
+        principal: principal,
+        receivedInto: receivedInto,
+        interestRatePercent: interestRatePercent,
+        termMonths: termMonths,
+        notes: notes,
+        isOpeningBalance: isOpeningBalance,
+        now: now,
+      ))
+          .error;
+
+  /// Same as [addLoan] but returns the id of the saved loan.
+  Future<LoanSaveResult> saveLoan({
+    required String lenderName,
+    required String lenderType,
+    required DateTime dateReceived,
+    required double principal,
+    String receivedInto = '',
+    double? interestRatePercent,
+    int? termMonths,
+    String notes = '',
+    bool isOpeningBalance = false,
+    DateTime? now,
   }) async {
     final b = loanBox;
-    if (b == null) return 'Loans are not available on this device.';
+    if (b == null) {
+      return const LoanSaveResult.failed(
+          'Loans are not available on this device.');
+    }
     final clock = now ?? DateTime.now();
 
     final problem = LoanMath.validateNewLoan(
       lenderName: lenderName,
       lenderType: lenderType,
-      allowedLenderTypes: Loan.lenderTypes,
+      allowedLenderTypes: Loan.allLenderTypes,
       dateReceived: dateReceived,
       today: clock,
       principal: principal,
@@ -207,7 +252,7 @@ class LoanRepository {
       interestRatePercent: interestRatePercent,
       termMonths: termMonths,
     );
-    if (problem != null) return problem;
+    if (problem != null) return LoanSaveResult.failed(problem);
 
     var stamp = clock.microsecondsSinceEpoch;
     while (b.containsKey('loan_$stamp')) {
@@ -231,7 +276,7 @@ class LoanRepository {
         createdAt: clock,
       ),
     );
-    return null;
+    return LoanSaveResult.saved(id);
   }
 
   /// Saves a repayment split into principal and interest. Returns an error
@@ -244,19 +289,43 @@ class LoanRepository {
     required String paymentMethod,
     String note = '',
     DateTime? now,
+  }) async =>
+      (await saveRepayment(
+        loanId: loanId,
+        date: date,
+        principalAmount: principalAmount,
+        interestAmount: interestAmount,
+        paymentMethod: paymentMethod,
+        note: note,
+        now: now,
+      ))
+          .error;
+
+  /// Same as [addRepayment] but returns the id of the saved repayment.
+  Future<LoanSaveResult> saveRepayment({
+    required String loanId,
+    required DateTime date,
+    double principalAmount = 0,
+    double interestAmount = 0,
+    required String paymentMethod,
+    String note = '',
+    DateTime? now,
   }) async {
     final lb = loanBox;
     final tb = transactionBox;
-    if (lb == null || tb == null) return 'Loans are not available on this device.';
+    if (lb == null || tb == null) {
+      return const LoanSaveResult.failed(
+          'Loans are not available on this device.');
+    }
     final loan = lb.get(loanId);
-    if (loan == null) return 'Loan not found.';
+    if (loan == null) return const LoanSaveResult.failed('Loan not found.');
     final clock = now ?? DateTime.now();
 
     if (principalAmount.isNaN ||
         principalAmount.isInfinite ||
         interestAmount.isNaN ||
         interestAmount.isInfinite) {
-      return 'Enter valid amounts.';
+      return const LoanSaveResult.failed('Enter valid amounts.');
     }
     final principal = double.parse(principalAmount.toStringAsFixed(2));
     final interest = double.parse(interestAmount.toStringAsFixed(2));
@@ -272,7 +341,7 @@ class LoanRepository {
       today: clock,
       paymentMethod: paymentMethod,
     );
-    if (problem != null) return problem;
+    if (problem != null) return LoanSaveResult.failed(problem);
 
     var stamp = clock.microsecondsSinceEpoch;
     while (tb.containsKey('lt_$stamp')) {
@@ -292,7 +361,39 @@ class LoanRepository {
         createdAt: clock,
       ),
     );
-    return null;
+    return LoanSaveResult.saved(id);
+  }
+
+  /// Undoes a save that was only half of a pair (a fund entry that failed to
+  /// save after its loan did). Not a user action: nothing is left behind.
+  Future<void> discardLoan(String id) async {
+    try {
+      await loanBox?.delete(id);
+    } catch (_) {}
+  }
+
+  Future<void> discardRepayment(String id) async {
+    try {
+      await transactionBox?.delete(id);
+    } catch (_) {}
+  }
+
+  /// Puts a loan or repayment back as it was when voiding it was only half of
+  /// a pair. Not a user action.
+  Future<void> unvoidLoan(Loan loan) async {
+    try {
+      loan.voidedAt = null;
+      loan.voidReason = null;
+      await loan.save();
+    } catch (_) {}
+  }
+
+  Future<void> unvoidRepayment(LoanTransaction t) async {
+    try {
+      t.voidedAt = null;
+      t.voidReason = null;
+      await t.save();
+    } catch (_) {}
   }
 
   /// Checks several repayments without saving anything. Each is checked by

@@ -203,13 +203,15 @@ String cashDepositNoteFor(LeftOutRow l) {
   return text.length <= 200 ? text : text.substring(0, 200);
 }
 
-/// The active loans a repayment can be linked to.
+/// The active loans a repayment can be linked to. Loans from an owner are
+/// left out: they are repaid in Director/Shareholder Funds, which keeps the
+/// owner's balance in step with the Loans list.
 List<LoanChoice> _loadActiveLoans() {
   final repo = LoanRepository.instance;
   if (!repo.isReady) return const [];
   return [
     for (final s in repo.snapshots())
-      if (s.isActive)
+      if (s.isActive && !s.loan.isOwnerLoan)
         LoanChoice(
           id: s.loan.id,
           lenderName: s.loan.lenderName,
