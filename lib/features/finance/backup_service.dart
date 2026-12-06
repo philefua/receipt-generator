@@ -104,6 +104,7 @@ class BackupService {
     'petty_cash_box': 'Petty cash top-ups',
     'business_profile_box': 'Business type',
     'owners_box': 'People register',
+    'accounts_box': 'Bank accounts',
   };
 
   static String labelFor(String name) => _labels[name] ?? name;

@@ -60,6 +60,10 @@ class FinanceBoxes {
   /// text per person. No adapter, no typeId.
   static const String ownersBox = 'owners_box';
 
+  /// Named bank accounts (Cash is built in and never stored), one JSON text per
+  /// account. No adapter, no typeId.
+  static const String accountsBox = 'accounts_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -76,6 +80,7 @@ class FinanceBoxes {
     pettyCashBox,
     businessProfileBox,
     ownersBox,
+    accountsBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -121,6 +126,7 @@ class FinanceBoxes {
     await _open<dynamic>(pettyCashBox);
     await _open<dynamic>(businessProfileBox);
     await _open<dynamic>(ownersBox);
+    await _open<dynamic>(accountsBox);
     await PettyCashRepository.instance.ensureAutoSalesStart();
     try {
       await FinanceRepository.instance.initialize();

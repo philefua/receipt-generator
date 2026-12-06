@@ -13,6 +13,8 @@ import '../screens/expenses_page.dart';
 import '../screens/finance_settings_page.dart';
 import '../screens/business_type_page.dart';
 import '../business_profile_repository.dart';
+import '../accounts_repository.dart';
+import '../screens/accounts_page.dart';
 import '../screens/loans_page.dart';
 import '../screens/reports_page.dart';
 import '../screens/settle_balances_page.dart';
@@ -57,6 +59,22 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
                 },
                 icon: const Icon(Icons.business_outlined),
                 label: const Text('Business type and people'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready && AccountsRepository.instance.isReady) ...[
+              OutlinedButton.icon(
+                onPressed: () {
+                  try {
+                    Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => const AccountsPage()));
+                  } catch (_) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('Could not open Accounts.')));
+                  }
+                },
+                icon: const Icon(Icons.account_balance_outlined),
+                label: const Text('Accounts (cash and banks)'),
               ),
               const SizedBox(height: 8),
             ],

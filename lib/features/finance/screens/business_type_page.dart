@@ -465,9 +465,9 @@ class _BusinessTypePageState extends State<BusinessTypePage> {
         ),
       ),
     );
-    nameCtl.dispose();
-    sharesCtl.dispose();
-    nominalCtl.dispose();
+    // nameCtl.dispose();
+    // sharesCtl.dispose();
+    // nominalCtl.dispose();
     if (input == null || !mounted) return;
 
     String? err;
@@ -601,7 +601,7 @@ class _BusinessTypePageState extends State<BusinessTypePage> {
       ),
     );
     final text = sharesCtl.text;
-    sharesCtl.dispose();
+    // sharesCtl.dispose();
     if (ok != true || !mounted) return;
     final shares = int.tryParse(text.replaceAll(',', '').trim());
     if (fromId == null || toId == null || shares == null) {
@@ -680,9 +680,6 @@ class _BusinessTypePageState extends State<BusinessTypePage> {
       ),
     );
     final values = {for (final e in ctls.entries) e.key: e.value.text};
-    for (final c in ctls.values) {
-      c.dispose();
-    }
     if (ok != true || !mounted) return;
     final bps = <String, int>{};
     for (final e in values.entries) {
