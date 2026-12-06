@@ -102,6 +102,8 @@ class BackupService {
     'import_rules_box': 'Statement import rules',
     'import_ledger_box': 'Statement import history',
     'petty_cash_box': 'Petty cash top-ups',
+    'business_profile_box': 'Business type',
+    'owners_box': 'People register',
   };
 
   static String labelFor(String name) => _labels[name] ?? name;

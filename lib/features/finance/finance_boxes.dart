@@ -53,6 +53,13 @@ class FinanceBoxes {
   /// expenses paid from Cash.
   static const String pettyCashBox = 'petty_cash_box';
 
+  /// Business type setting (one JSON text record). No adapter, no typeId.
+  static const String businessProfileBox = 'business_profile_box';
+
+  /// People register: owner, partners, directors and shareholders, one JSON
+  /// text per person. No adapter, no typeId.
+  static const String ownersBox = 'owners_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -67,6 +74,8 @@ class FinanceBoxes {
     importRulesBox,
     importLedgerBox,
     pettyCashBox,
+    businessProfileBox,
+    ownersBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -110,6 +119,8 @@ class FinanceBoxes {
     await _open<dynamic>(importRulesBox);
     await _open<dynamic>(importLedgerBox);
     await _open<dynamic>(pettyCashBox);
+    await _open<dynamic>(businessProfileBox);
+    await _open<dynamic>(ownersBox);
     await PettyCashRepository.instance.ensureAutoSalesStart();
     try {
       await FinanceRepository.instance.initialize();
