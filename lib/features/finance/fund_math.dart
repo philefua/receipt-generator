@@ -1,0 +1,236 @@
+// Director/Shareholder Funds balance rules in plain Dart: no storage, no
+// Flutter. Money is whole minor units (amount x 100), like the report engine.
+//
+// Voided entries never count. An entry counts on its own date, so a figure
+// "as of" a day includes that day.
+
+import 'models/date_text.dart';
+import 'models/fund_entry.dart';
+
+/// The entries that count: everything not voided.
+List<FundEntry> liveFundEntries(Iterable<FundEntry> entries) =>
+    [for (final e in entries) if (!e.isVoided) e];
+
+bool _countsBy(FundEntry e, DateTime? asOf) =>
+    !e.isVoided && (asOf == null || !e.date.isAfter(onlyDate(asOf)));
+
+/// What the company owes [personId] on [asOf] (all time when null): loans from
+/// the person minus repayments to the person. Can be negative only when the
+/// records are inconsistent; the repository refuses to save such a state.
+int loanBalanceMinor(Iterable<FundEntry> entries, String personId,
+    {DateTime? asOf}) {
+  var balance = 0;
+  for (final e in entries) {
+    if (e.personId != personId || !_countsBy(e, asOf)) continue;
+    if (e.kind == FundKind.directorLoan) balance += e.amountMinor;
+    if (e.kind == FundKind.loanRepayment) balance -= e.amountMinor;
+  }
+  return balance;
+}
+
+/// The first day on which [personId]'s running balance of [increase] minus
+/// [decrease] entries would be below zero, or null when it never is. On one
+/// day, increases are applied before decreases.
+DateTime? _firstNegativeDate(Iterable<FundEntry> entries, String personId,
+    String increase, String decrease) {
+  final rows = [
+    for (final e in entries)
+      if (!e.isVoided &&
+          e.personId == personId &&
+          (e.kind == increase || e.kind == decrease))
+        e,
+  ];
+  rows.sort((a, b) {
+    final d = a.date.compareTo(b.date);
+    if (d != 0) return d;
+    final ar = a.kind == decrease ? 1 : 0;
+    final br = b.kind == decrease ? 1 : 0;
+    if (ar != br) return ar - br;
+    return a.createdAt.compareTo(b.createdAt);
+  });
+  var balance = 0;
+  for (final e in rows) {
+    balance += e.kind == increase ? e.amountMinor : -e.amountMinor;
+    if (balance < 0) return e.date;
+  }
+  return null;
+}
+
+/// The first day on which what the business owes [personId] on loans would be
+/// below zero, or null when it never is. On one day, loans are applied before
+/// repayments.
+DateTime? firstNegativeLoanDate(Iterable<FundEntry> entries, String personId) =>
+    _firstNegativeDate(
+        entries, personId, FundKind.directorLoan, FundKind.loanRepayment);
+
+/// What [personId] still owes the business on director advances on [asOf]
+/// (all time when null): advances minus advances returned.
+int advanceBalanceMinor(Iterable<FundEntry> entries, String personId,
+    {DateTime? asOf}) {
+  var balance = 0;
+  for (final e in entries) {
+    if (e.personId != personId || !_countsBy(e, asOf)) continue;
+    if (e.kind == FundKind.directorAdvance) balance += e.amountMinor;
+    if (e.kind == FundKind.advanceReturned) balance -= e.amountMinor;
+  }
+  return balance;
+}
+
+/// The first day on which an advance returned would take what [personId] owes
+/// below zero, or null when it never does.
+DateTime? firstNegativeAdvanceDate(
+        Iterable<FundEntry> entries, String personId) =>
+    _firstNegativeDate(
+        entries, personId, FundKind.directorAdvance, FundKind.advanceReturned);
+
+/// Net money moved through [accountId] by owner-fund entries on [asOf]: money
+/// in minus money out. This is the movement of owner funds only, not the
+/// account's whole balance.
+int accountMovementMinor(Iterable<FundEntry> entries, String accountId,
+    {DateTime? asOf}) {
+  var net = 0;
+  for (final e in entries) {
+    if (e.accountId != accountId || !_countsBy(e, asOf)) continue;
+    if (FundKind.isMoneyIn(e.kind)) net += e.amountMinor;
+    if (FundKind.isMoneyOut(e.kind)) net -= e.amountMinor;
+  }
+  return net;
+}
+
+/// One person's owner-fund figures on a day.
+class PersonFundSummary {
+  final String personId;
+  final int loansMinor;
+  final int repaidMinor;
+  final int sharesPaidMinor;
+  final int ownerGrantsMinor;
+  final int dividendsMinor;
+  final int advancesMinor;
+  final int advancesReturnedMinor;
+  final int capitalMinor;
+  final int drawingsMinor;
+  final int nonCashMinor;
+
+  const PersonFundSummary({
+    required this.personId,
+    this.loansMinor = 0,
+    this.repaidMinor = 0,
+    this.sharesPaidMinor = 0,
+    this.ownerGrantsMinor = 0,
+    this.dividendsMinor = 0,
+    this.advancesMinor = 0,
+    this.advancesReturnedMinor = 0,
+    this.capitalMinor = 0,
+    this.drawingsMinor = 0,
+    this.nonCashMinor = 0,
+  });
+
+  /// What the business still owes the person on loans.
+  int get loanBalanceMinor => loansMinor - repaidMinor;
+
+  /// What the person still owes the business on advances.
+  int get advanceBalanceMinor => advancesMinor - advancesReturnedMinor;
+
+  bool get isEmpty =>
+      loansMinor == 0 &&
+      repaidMinor == 0 &&
+      sharesPaidMinor == 0 &&
+      ownerGrantsMinor == 0 &&
+      dividendsMinor == 0 &&
+      advancesMinor == 0 &&
+      advancesReturnedMinor == 0 &&
+      capitalMinor == 0 &&
+      drawingsMinor == 0 &&
+      nonCashMinor == 0;
+}
+
+PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
+    {DateTime? asOf}) {
+  var loans = 0, repaid = 0, shares = 0, grants = 0, divs = 0, adv = 0;
+  var advBack = 0, cap = 0, draw = 0, nc = 0;
+  for (final e in entries) {
+    if (e.personId != personId || !_countsBy(e, asOf)) continue;
+    switch (e.kind) {
+      case FundKind.directorLoan:
+        loans += e.amountMinor;
+        break;
+      case FundKind.loanRepayment:
+        repaid += e.amountMinor;
+        break;
+      case FundKind.shares:
+        shares += e.amountMinor;
+        break;
+      case FundKind.ownerGrant:
+        grants += e.amountMinor;
+        break;
+      case FundKind.dividend:
+        divs += e.amountMinor;
+        break;
+      case FundKind.directorAdvance:
+        adv += e.amountMinor;
+        break;
+      case FundKind.advanceReturned:
+        advBack += e.amountMinor;
+        break;
+      case FundKind.capital:
+        cap += e.amountMinor;
+        break;
+      case FundKind.drawings:
+        draw += e.amountMinor;
+        break;
+      case FundKind.nonCashAsset:
+        nc += e.amountMinor;
+        break;
+      default:
+        break;
+    }
+  }
+  return PersonFundSummary(
+    personId: personId,
+    loansMinor: loans,
+    repaidMinor: repaid,
+    sharesPaidMinor: shares,
+    ownerGrantsMinor: grants,
+    dividendsMinor: divs,
+    advancesMinor: adv,
+    advancesReturnedMinor: advBack,
+    capitalMinor: cap,
+    drawingsMinor: draw,
+    nonCashMinor: nc,
+  );
+}
+
+/// The total of every counted entry of [kind] on [asOf].
+int totalOfKindMinor(Iterable<FundEntry> entries, String kind,
+    {DateTime? asOf}) {
+  var total = 0;
+  for (final e in entries) {
+    if (e.kind == kind && _countsBy(e, asOf)) total += e.amountMinor;
+  }
+  return total;
+}
+
+/// What the business owes all owners, partners, directors and shareholders on
+/// loans, on [asOf].
+int totalLoanOwedMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
+    totalOfKindMinor(entries, FundKind.directorLoan, asOf: asOf) -
+    totalOfKindMinor(entries, FundKind.loanRepayment, asOf: asOf);
+
+/// What directors still owe the business on advances, on [asOf].
+int totalAdvanceOutstandingMinor(Iterable<FundEntry> entries,
+        {DateTime? asOf}) =>
+    totalOfKindMinor(entries, FundKind.directorAdvance, asOf: asOf) -
+    totalOfKindMinor(entries, FundKind.advanceReturned, asOf: asOf);
+
+/// Share money received in total on [asOf].
+int totalSharesPaidMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
+    totalOfKindMinor(entries, FundKind.shares, asOf: asOf);
+
+/// Soft check, never blocks: share money received beyond the share capital in
+/// the people register on [asOf]. Returns a message, or null.
+String? sharesOverCapitalWarning(
+    {required int paidMinor, required int capitalMinor}) {
+  if (paidMinor <= capitalMinor) return null;
+  return 'Money received for shares is more than the share capital in the '
+      'people register. Check the shareholdings.';
+}

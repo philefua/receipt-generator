@@ -15,6 +15,9 @@ import '../screens/business_type_page.dart';
 import '../business_profile_repository.dart';
 import '../accounts_repository.dart';
 import '../screens/accounts_page.dart';
+import '../funds_repository.dart';
+import '../models/business_profile.dart';
+import '../screens/funds_page.dart';
 import '../screens/loans_page.dart';
 import '../screens/reports_page.dart';
 import '../screens/settle_balances_page.dart';
@@ -75,6 +78,26 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
                 },
                 icon: const Icon(Icons.account_balance_outlined),
                 label: const Text('Accounts (cash and banks)'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready &&
+                FundsRepository.instance.isReady &&
+                BusinessType.isValid(
+                    BusinessProfileRepository.instance.profile.type)) ...[
+              OutlinedButton.icon(
+                onPressed: () {
+                  try {
+                    Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => const FundsPage()));
+                  } catch (_) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('Could not open owner funds.')));
+                  }
+                },
+                icon: const Icon(Icons.savings_outlined),
+                label: Text(BusinessType.fundsTitle(
+                    BusinessProfileRepository.instance.profile.type)),
               ),
               const SizedBox(height: 8),
             ],

@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
+import 'accounts_repository.dart';
 import 'finance_repository.dart';
+import 'funds_repository.dart';
 import 'models/asset.dart';
 import 'models/asset_category.dart';
 import 'models/expense.dart';
@@ -11,6 +13,7 @@ import 'models/loan.dart';
 import 'models/loan_transaction.dart';
 import 'models/receipt_link.dart';
 import 'models/stock_count.dart';
+import 'owners_repository.dart';
 import 'petty_cash_repository.dart';
 
 /// The one place that knows every finance box and Hive typeId.
@@ -64,6 +67,11 @@ class FinanceBoxes {
   /// account. No adapter, no typeId.
   static const String accountsBox = 'accounts_box';
 
+  /// Director/Shareholder Funds entries (loans, shares, grants, repayments,
+  /// dividends, advances, non-cash assets), one JSON text per entry. No adapter,
+  /// no typeId.
+  static const String fundsBox = 'owner_funds_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -81,6 +89,7 @@ class FinanceBoxes {
     businessProfileBox,
     ownersBox,
     accountsBox,
+    fundsBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -127,6 +136,10 @@ class FinanceBoxes {
     await _open<dynamic>(businessProfileBox);
     await _open<dynamic>(ownersBox);
     await _open<dynamic>(accountsBox);
+    await _open<dynamic>(fundsBox);
+    // A person or an account used by a funds entry can only be made inactive.
+    OwnersRepository.referenceCheck = FundsRepository.instance.usesPerson;
+    AccountsRepository.referenceCheck = FundsRepository.instance.usesAccount;
     await PettyCashRepository.instance.ensureAutoSalesStart();
     try {
       await FinanceRepository.instance.initialize();
