@@ -189,10 +189,10 @@ void main() {
       expect(d.skipped, isFalse);
     });
 
-    test('un-narrated: Miscellaneous, flagged, still an expense', () {
+    test('un-narrated: no category, flagged, the user must choose', () {
       final d = ImportCategorizer(owner()).decide(txn(counterparty: 'PHIL EFUA AIJENOMWEHI'));
       expect(d.ownerTransfer, isTrue);
-      expect(d.categoryId, 'seed_op_misc');
+      expect(d.categoryId, isNull);
       expect(d.source, CategorySource.ownerFallback);
       expect(d.flagged, isTrue);
       expect(d.skipped, isFalse);

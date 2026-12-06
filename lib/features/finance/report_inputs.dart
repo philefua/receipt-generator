@@ -1,3 +1,4 @@
+import 'petty_cash_math.dart';
 import 'depreciation.dart';
 import 'legacy_balance_resolver.dart';
 import 'loan_math.dart';
@@ -113,10 +114,15 @@ class ReportPettyCashTopUp {
   final int amountMinor;
   final bool voided;
 
+  /// One of [PettyCashSource.all]. A bank withdrawal moves money between two
+  /// methods; "other" is money that came in from outside the records.
+  final String source;
+
   const ReportPettyCashTopUp({
     required this.date,
     required this.amountMinor,
     this.voided = false,
+    this.source = PettyCashSource.bankWithdrawal,
   });
 }
 
@@ -135,11 +141,19 @@ class ReportPettyCashOut {
   /// The "paid from" option the cash went into. Empty when not recorded.
   final String toMethod;
 
+  /// True when the owner took the cash. Counted as owner drawings.
+  final bool ownerTook;
+
+  /// True for a cash-out recorded as "Other", not yet classified.
+  final bool other;
+
   const ReportPettyCashOut({
     required this.date,
     required this.amountMinor,
     this.voided = false,
     this.banked = false,
+    this.ownerTook = false,
+    this.other = false,
     this.toMethod = '',
   });
 }

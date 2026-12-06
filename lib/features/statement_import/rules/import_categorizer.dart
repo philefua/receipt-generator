@@ -177,7 +177,9 @@ class ImportCategorizer {
         );
       }
       return CategoryDecision(
-        categoryId: _usable(rules.fallbackCategoryId) ? rules.fallbackCategoryId : null,
+        categoryId: !owner && _usable(rules.fallbackCategoryId)
+            ? rules.fallbackCategoryId
+            : null,
         source: byNarration != null
             ? CategorySource.narrationKeyword
             : CategorySource.bankLabel,
@@ -189,10 +191,12 @@ class ImportCategorizer {
       );
     }
 
-    // 4. Fallback, flagged. Owner transfers with no narration end up here too
-    // (Miscellaneous, so they reduce profit).
+    // 4. Fallback, flagged. An owner transfer with nothing to go on gets no
+    // category: it may be drawings or a loan, so the user must choose.
     return CategoryDecision(
-      categoryId: _usable(rules.fallbackCategoryId) ? rules.fallbackCategoryId : null,
+      categoryId: !owner && _usable(rules.fallbackCategoryId)
+          ? rules.fallbackCategoryId
+          : null,
       source: owner ? CategorySource.ownerFallback : CategorySource.fallback,
       flagged: true,
       ownerTransfer: owner,

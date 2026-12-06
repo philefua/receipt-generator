@@ -137,12 +137,23 @@ int floatBalanceMinor({
   required Iterable<FloatEntry> cashExpenses,
   Iterable<FloatEntry> cashSales = const [],
   Iterable<FloatEntry> cashOuts = const [],
+  Iterable<FloatEntry> otherCashIn = const [],
+  Iterable<FloatEntry> otherCashOut = const [],
   DateTime? asOf,
 }) =>
     _sum(topUps, asOf) +
-    _sum(cashSales, asOf) -
+    _sum(cashSales, asOf) +
+    _sum(otherCashIn, asOf) -
+    _sum(otherCashOut, asOf) -
     _sum(cashOuts, asOf) -
     _sum(cashExpenses, asOf);
+
+/// Loans and assets paid in Cash move the float too. Like cash sales, they
+/// count from the automatic start day and not at all while there is none.
+/// [otherCashIn] and [otherCashOut] of [floatBalanceMinor] take the result.
+List<FloatEntry> floatEntriesSince(
+        DateTime? from, Iterable<FloatEntry> entries) =>
+    cashSalesSince(from, entries);
 
 /// True when at least one top-up is not voided. Until then petty cash has not
 /// been started, and a float figure would only be the cash expenses of the

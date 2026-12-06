@@ -147,8 +147,9 @@ class PettyCashCard extends StatelessWidget {
                 if (!started)
                   Text(
                     'Petty cash has not been started. Add the cash you set '
-                    'aside. After that, cash sales are added automatically and '
-                    'expenses paid from Cash draw it down.',
+                    'aside. After that, cash sales and loans received in Cash '
+                    'are added automatically, and anything paid in Cash draws '
+                    'it down.',
                     style: theme.textTheme.bodyMedium,
                   )
                 else if (balance != null) ...[
@@ -192,7 +193,7 @@ class PettyCashCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
-                        'The expenses paid from Cash and the cash taken out are '
+                        'The payments made in Cash and the cash taken out are '
                         'more than the cash that went in. Add the missing '
                         'top-up, or check for an entry that should not be Cash. '
                         'Nothing is blocked.',

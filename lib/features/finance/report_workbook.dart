@@ -733,8 +733,25 @@ class _Builder {
         bold: true);
     l.blank();
 
+    var otherNet = '';
+    var otherIn = '';
+    var otherOut = '';
+    if (c.otherPettyInMinor != 0 || c.otherPettyOutMinor != 0) {
+      l.heading('Not yet classified');
+      final oin = l.put('Other money into petty cash',
+          minor: c.otherPettyInMinor);
+      final oout = l.put('Other money out of petty cash',
+          minor: c.otherPettyOutMinor);
+      final onet = l.put('Net not yet classified',
+          f: '${_Lines.cell(oin)}-${_Lines.cell(oout)}', bold: true);
+      otherIn = '+${_Lines.cell(oin)}';
+      otherOut = '+${_Lines.cell(oout)}';
+      otherNet = '+${_Lines.cell(onet)}';
+      l.blank();
+    }
+
     final change = l.put('Net change in cash',
-        f: '${_Lines.cell(netOp)}+${_Lines.cell(netInv)}+${_Lines.cell(netFin)}',
+        f: '${_Lines.cell(netOp)}+${_Lines.cell(netInv)}+${_Lines.cell(netFin)}$otherNet',
         bold: true);
     l.put('Closing cash balance',
         f: '${_Lines.cell(open)}+${_Lines.cell(change)}', bold: true);
@@ -742,9 +759,9 @@ class _Builder {
 
     l.heading('Totals');
     final cin = l.put('Total cash in',
-        f: '${_Lines.cell(tin)}+${_Lines.cell(pro)}+${_Lines.cell(rec)}');
+        f: '${_Lines.cell(tin)}+${_Lines.cell(pro)}+${_Lines.cell(rec)}$otherIn');
     final cout = l.put('Total cash out',
-        f: '${_Lines.cell(tout)}+${_Lines.cell(pur)}+${_Lines.cell(pri)}+${_Lines.cell(intr)}+${_Lines.cell(drw)}');
+        f: '${_Lines.cell(tout)}+${_Lines.cell(pur)}+${_Lines.cell(pri)}+${_Lines.cell(intr)}+${_Lines.cell(drw)}$otherOut');
     final net = l.put('Net cash movement',
         f: '${_Lines.cell(cin)}-${_Lines.cell(cout)}', bold: true);
     refs.cfCashIn = w.ref(1, cin);
@@ -763,7 +780,7 @@ class _Builder {
       'Method',
       'Cash in',
       'Cash out',
-      if (hasTransfers) 'Banked in / (out)',
+      if (hasTransfers) 'Moved in / (out)',
       'Net',
     ]);
     for (final m in c.byMethod) {
@@ -783,9 +800,9 @@ class _Builder {
       w.text(
           0,
           r,
-          'Banked cash moves money from Cash to the bank. It is not income, '
-          'not an expense and not cash in or out of the business, so it is '
-          'left out of the totals above.',
+          'Banked cash and bank withdrawals move money between methods. They '
+          'are not income, not expenses and not cash in or out of the '
+          'business, so they are left out of the totals above.',
           style: s.sub);
     }
   }
@@ -1028,7 +1045,7 @@ class _Builder {
     l.put('Loans outstanding', f: refs.loanEnd);
     if (sm.pettyCashBalanceMinor != null) {
       l.put('Petty cash balance', minor: sm.pettyCashBalanceMinor,
-          note: 'Top-ups and cash sales, less cash-outs and expenses paid from Cash');
+          note: 'Top-ups, cash sales and cash loans, less cash-outs and payments made in Cash');
     }
     l.blank();
 

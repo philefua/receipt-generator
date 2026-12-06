@@ -209,6 +209,7 @@ class ReportAdapter {
             date: t.date,
             amountMinor: t.amountMinor,
             voided: t.isVoided,
+            source: t.source,
           ),
       ],
       pettyCashOuts: [
@@ -218,6 +219,8 @@ class ReportAdapter {
             amountMinor: o.amountMinor,
             voided: o.isVoided,
             banked: o.reason == CashOutReason.banked,
+            ownerTook: o.reason == CashOutReason.ownerTook,
+            other: o.reason == CashOutReason.other,
             toMethod: o.toMethod,
           ),
       ],

@@ -380,7 +380,9 @@ String? _decisionFlag(CategoryDecision d, String? categoryId) {
     return '${type.label} is not set to one of your categories yet.';
   }
   if (d.source == CategorySource.ownerFallback) {
-    return 'Transfer to your own account with no note.';
+    return categoryId == null
+        ? 'Transfer to your own account. Choose what it was for.'
+        : 'Transfer to your own account with no note.';
   }
   return categoryId == null
       ? 'No category matched. Choose one.'

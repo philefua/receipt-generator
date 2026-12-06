@@ -273,6 +273,12 @@ class CashflowSection {
   final int interestPaidMinor;
   final int ownerDrawingsMinor;
   final int netFinancingMinor;
+
+  /// Petty cash added with source "Other": not yet classified.
+  final int otherPettyInMinor;
+
+  /// Petty cash taken out for "Other": not yet classified.
+  final int otherPettyOutMinor;
   final int netChangeMinor;
   final int closingBalanceMinor;
   final List<MethodCash> byMethod;
@@ -298,20 +304,29 @@ class CashflowSection {
     required this.interestPaidMinor,
     required this.ownerDrawingsMinor,
     required this.netFinancingMinor,
+    this.otherPettyInMinor = 0,
+    this.otherPettyOutMinor = 0,
     required this.netChangeMinor,
     required this.closingBalanceMinor,
     required this.byMethod,
     required this.openingCashAfterPeriodStart,
   });
 
-  int get cashInMinor => operatingInMinor + disposalProceedsMinor + loansReceivedMinor;
+  int get netUnclassifiedMinor => otherPettyInMinor - otherPettyOutMinor;
+
+  int get cashInMinor =>
+      operatingInMinor +
+      disposalProceedsMinor +
+      loansReceivedMinor +
+      otherPettyInMinor;
 
   int get cashOutMinor =>
       operatingOutMinor +
       assetPurchasesMinor +
       principalRepaidMinor +
       interestPaidMinor +
-      ownerDrawingsMinor;
+      ownerDrawingsMinor +
+      otherPettyOutMinor;
 }
 
 // ---- Receivables -----------------------------------------------------------

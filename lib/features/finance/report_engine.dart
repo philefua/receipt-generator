@@ -83,6 +83,8 @@ class _Cash {
   int principalRepaid = 0;
   int interestPaid = 0;
   int ownerDrawings = 0;
+  int otherPettyIn = 0;
+  int otherPettyOut = 0;
   final Map<String, int> inByMethod = {};
   final Map<String, int> outByMethod = {};
 
@@ -97,7 +99,12 @@ class _Cash {
   int get netInvesting => disposalProceeds - assetPurchases;
   int get netFinancing =>
       loansReceived - principalRepaid - interestPaid - ownerDrawings;
-  int get net => netOperating + netInvesting + netFinancing;
+  int get net =>
+      netOperating +
+      netInvesting +
+      netFinancing +
+      otherPettyIn -
+      otherPettyOut;
 
   static String _key(String m) =>
       m.trim().isEmpty ? ReportEngine.notRecorded : m.trim();
@@ -275,12 +282,34 @@ class _Builder {
       c.addOut(p.paymentMethod, r.principalMinor + r.interestMinor);
     }
 
-    // Cash banked: money moves from Cash to the bank method. It is not a sale
-    // and not an expense, so it stays out of every cash-in and cash-out total
-    // and only shows in the per-method table.
+    // Petty cash cash-outs. Banked cash is a move from Cash to the bank method:
+    // not a sale and not an expense, so it only shows in the per-method table.
+    // Cash the owner took is drawings. "Other" is shown as not yet classified.
     for (final o in input.pettyCashOuts) {
-      if (o.voided || !o.banked || !_in(o.date, from, to)) continue;
-      c.addTransfer(pettyCashPaidFrom, o.toMethod, o.amountMinor);
+      if (o.voided || !_in(o.date, from, to)) continue;
+      if (o.banked) {
+        c.addTransfer(pettyCashPaidFrom, o.toMethod, o.amountMinor);
+      } else if (o.ownerTook) {
+        c.ownerDrawings += o.amountMinor;
+        c.addOut(pettyCashPaidFrom, o.amountMinor);
+      } else if (o.other) {
+        c.otherPettyOut += o.amountMinor;
+        c.addOut(pettyCashPaidFrom, o.amountMinor);
+      }
+    }
+
+    // Top-ups. A bank withdrawal is a transfer (the record does not say which
+    // account it left). "Other" is money not recorded anywhere else. Cash sales
+    // added by hand are already counted from their receipts.
+    for (final t in input.pettyCash) {
+      if (t.voided || !_in(t.date, from, to)) continue;
+      if (t.source == PettyCashSource.bankWithdrawal) {
+        c.addTransfer(
+            ReportEngine.notRecorded, pettyCashPaidFrom, t.amountMinor);
+      } else if (t.source == PettyCashSource.other) {
+        c.otherPettyIn += t.amountMinor;
+        c.addIn(pettyCashPaidFrom, t.amountMinor);
+      }
     }
     return c;
   }
@@ -484,6 +513,8 @@ class _Builder {
       interestPaidMinor: cash.interestPaid,
       ownerDrawingsMinor: cash.ownerDrawings,
       netFinancingMinor: cash.netFinancing,
+      otherPettyInMinor: cash.otherPettyIn,
+      otherPettyOutMinor: cash.otherPettyOut,
       netChangeMinor: cash.net,
       closingBalanceMinor: opening + cash.net,
       byMethod: [
@@ -826,6 +857,29 @@ class _Builder {
           if (drawsOnPettyCash(x.paidFrom))
             FloatEntry(date: x.date, amountMinor: x.amountMinor, voided: x.voided),
       ],
+      otherCashIn: floatEntriesSince(input.pettyCashAutoFrom, [
+        for (final l in input.loans)
+          if (!l.spec.voided &&
+              !l.isOpeningBalance &&
+              isCashPayment(l.receivedInto))
+            FloatEntry(
+                date: l.spec.dateReceived, amountMinor: l.spec.principalMinor),
+      ]),
+      otherCashOut: floatEntriesSince(input.pettyCashAutoFrom, [
+        for (final a in input.assets)
+          if (!a.spec.voided &&
+              !a.isOpeningBalance &&
+              drawsOnPettyCash(a.paymentMethod))
+            FloatEntry(
+                date: a.spec.purchaseDate, amountMinor: a.spec.costMinor),
+        for (final p in input.repayments)
+          if (!p.spec.voided &&
+              !_loanIsVoided(p.spec.loanId) &&
+              drawsOnPettyCash(p.paymentMethod))
+            FloatEntry(
+                date: p.spec.date,
+                amountMinor: p.spec.principalMinor + p.spec.interestMinor),
+      ]),
       asOf: period.to,
     );
   }
@@ -936,6 +990,18 @@ class _Builder {
     notes.add('Not in P&L categories other than Owner drawings are treated as '
         'tax or similar remittances in Cashflow (operating). Owner drawings '
         'are shown under Financing.');
+    if (cashflow.netUnclassifiedMinor != 0 ||
+        cashflow.otherPettyInMinor != 0) {
+      notes.add('Petty cash recorded as "Other" is shown on the Cashflow as not '
+          'yet classified: ${_money(cashflow.otherPettyInMinor)} in and '
+          '${_money(cashflow.otherPettyOutMinor)} out. Find out what it was '
+          'for before relying on these figures.');
+    }
+    if (input.pettyCashOuts.any((o) =>
+        !o.voided && o.ownerTook && _in(o.date, period.from, period.to))) {
+      notes.add('Petty cash "Taken by owner" is counted as owner drawings. The '
+          'same money must not also be entered as an Owner drawings expense.');
+    }
     notes.add('Equipment and loans entered as opening balances create no cash '
         'movement.');
     if (expenses.voidedRows.isNotEmpty) {

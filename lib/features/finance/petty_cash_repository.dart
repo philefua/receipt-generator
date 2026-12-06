@@ -5,6 +5,9 @@ import 'balance_repository.dart';
 import 'expense_repository.dart';
 import 'expense_totals.dart';
 import 'finance_boxes.dart';
+import 'models/asset.dart';
+import 'models/loan.dart';
+import 'models/loan_transaction.dart';
 import 'models/petty_cash_out.dart';
 import 'models/petty_cash_topup.dart';
 import 'petty_cash_math.dart';
@@ -533,6 +536,47 @@ class PettyCashRepository {
     return list;
   }
 
+  Iterable<T> _values<T>(String name) {
+    try {
+      return Hive.isBoxOpen(name) ? Hive.box<T>(name).values : <T>[];
+    } catch (_) {
+      return <T>[];
+    }
+  }
+
+  /// Loans received in Cash.
+  List<FloatEntry> _cashLoansReceived() => [
+        for (final l in _values<Loan>(FinanceBoxes.loansBox))
+          if (l.voidedAt == null &&
+              !l.isOpeningBalance &&
+              isCashPayment(l.receivedInto))
+            FloatEntry(date: l.dateReceived, amountMinor: toMinor(l.principal)),
+      ];
+
+  /// Assets bought and loan repayments made in Cash.
+  List<FloatEntry> _cashAssetsAndRepayments() {
+    final voidedLoans = {
+      for (final l in _values<Loan>(FinanceBoxes.loansBox))
+        if (l.voidedAt != null) l.id,
+    };
+    return [
+      for (final a in _values<Asset>(FinanceBoxes.assetsBox))
+        if (a.voidedAt == null &&
+            !a.isOpeningBalance &&
+            drawsOnPettyCash(a.paymentMethod))
+          FloatEntry(date: a.purchaseDate, amountMinor: toMinor(a.cost)),
+      for (final t
+          in _values<LoanTransaction>(FinanceBoxes.loanTransactionsBox))
+        if (t.voidedAt == null &&
+            !voidedLoans.contains(t.loanId) &&
+            drawsOnPettyCash(t.paymentMethod))
+          FloatEntry(
+              date: t.date,
+              amountMinor:
+                  toMinor(t.principalAmount) + toMinor(t.interestAmount)),
+    ];
+  }
+
   /// The float now (or up to [asOf]). Null when petty cash or expenses cannot
   /// be read on this device.
   int? balanceMinor({DateTime? asOf}) {
@@ -543,6 +587,8 @@ class PettyCashRepository {
       topUps: [for (final t in all()) t.floatEntry],
       cashSales: cashSales(),
       cashOuts: [for (final o in allCashOuts()) o.floatEntry],
+      otherCashIn: floatEntriesSince(autoSalesFrom, _cashLoansReceived()),
+      otherCashOut: floatEntriesSince(autoSalesFrom, _cashAssetsAndRepayments()),
       cashExpenses: [
         for (final e in expenses.values)
           if (drawsOnPettyCash(e.paidFrom))

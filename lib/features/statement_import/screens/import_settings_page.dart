@@ -505,8 +505,8 @@ class _ImportSettingsPageState extends State<ImportSettingsPage> {
                           subtitle: const Text(
                               'A transfer to one of your names is posted as '
                               'an expense. Its category comes from the note '
-                              'on the transfer, or Miscellaneous when there '
-                              'is none. Turn off to leave these transfers '
+                              'on the transfer. When there is none you must '
+                              'choose it. Turn off to leave these transfers '
                               'out of the import.'),
                           value: _rules.countOwnerTransfers,
                           onChanged: _busy
