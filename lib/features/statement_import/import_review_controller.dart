@@ -1,7 +1,10 @@
 import 'package:flutter/foundation.dart';
 
+import '../finance/accounts_repository.dart';
 import '../finance/expense_repository.dart';
+import '../finance/funds_repository.dart';
 import '../finance/loan_repository.dart';
+import '../finance/owners_repository.dart';
 import '../finance/petty_cash_math.dart';
 import '../finance/petty_cash_repository.dart';
 import 'bank_profile.dart';
@@ -10,6 +13,7 @@ import 'import_ledger.dart';
 import 'import_review.dart';
 import 'import_rules_store.dart';
 import 'models/parsed_txn.dart';
+import 'owner_class.dart';
 import 'profile_loader.dart';
 import 'rules/import_rules.dart';
 import 'rules/name_matcher.dart';
@@ -45,6 +49,11 @@ class PostResult {
   final int cashDepositCount;
   final double cashDepositTotal;
 
+  /// How many transfers to an owner were saved as Director/Shareholder Funds
+  /// entries, and their total. They are not expenses.
+  final int fundEntryCount;
+  final double fundEntryTotal;
+
   const PostResult.failed(String message)
       : error = message,
         count = 0,
@@ -54,7 +63,9 @@ class PostResult {
         repaymentCount = 0,
         topUpCount = 0,
         cashDepositCount = 0,
-        cashDepositTotal = 0;
+        cashDepositTotal = 0,
+        fundEntryCount = 0,
+        fundEntryTotal = 0;
 
   const PostResult.posted({
     required this.count,
@@ -65,6 +76,8 @@ class PostResult {
     this.topUpCount = 0,
     this.cashDepositCount = 0,
     this.cashDepositTotal = 0,
+    this.fundEntryCount = 0,
+    this.fundEntryTotal = 0,
   }) : error = null;
 
   bool get ok => error == null;
@@ -87,15 +100,22 @@ class UndoResult {
   /// How many banked cash-outs (cash deposits) were voided now.
   final int cashOutCount;
 
+  /// How many Director/Shareholder Funds entries were voided now.
+  final int fundEntryCount;
+
   const UndoResult.failed(String message)
       : error = message,
         count = 0,
         repaymentCount = 0,
         topUpCount = 0,
-        cashOutCount = 0;
+        cashOutCount = 0,
+        fundEntryCount = 0;
 
   const UndoResult.undone(this.count,
-      {this.repaymentCount = 0, this.topUpCount = 0, this.cashOutCount = 0})
+      {this.repaymentCount = 0,
+      this.topUpCount = 0,
+      this.cashOutCount = 0,
+      this.fundEntryCount = 0})
       : error = null;
 
   bool get ok => error == null;
@@ -197,6 +217,62 @@ Future<int> _voidCashOutRecords(List<String> ids, String reason) async {
   return voided;
 }
 
+/// Checks the owner payments of one import together, before anything is
+/// saved.
+({int index, String message})? _defaultCheckFundEntries(
+        List<FundDraft> drafts) =>
+    FundsRepository.instance.checkBatch(drafts);
+
+Future<FundSaveResult> _defaultSaveFundEntry(FundDraft draft) =>
+    FundsRepository.instance.add(draft);
+
+Future<bool> _defaultDiscardFundEntries(List<String> ids) =>
+    FundsRepository.instance.discardEntries(ids);
+
+Future<bool> _defaultDiscardRepayments(List<String> ids) async {
+  final repo = LoanRepository.instance;
+  for (final id in ids) {
+    await repo.discardRepayment(id);
+  }
+  return true;
+}
+
+/// Voids each Director/Shareholder Funds entry that is still live (which also
+/// voids the loan repayment it made in the Loans register). Returns how many
+/// it voided now.
+Future<int> _voidFundRecords(List<String> ids, String reason) async {
+  final repo = FundsRepository.instance;
+  if (!repo.isReady) {
+    throw StateError('Owner funds are not available on this device.');
+  }
+  var voided = 0;
+  for (final id in ids) {
+    final e = repo.byId(id);
+    if (e == null || e.isVoided) continue;
+    final error = await repo.voidEntry(id, reason);
+    if (error != null) throw StateError(error);
+    voided++;
+  }
+  return voided;
+}
+
+/// The account an owner payment came out of: the bank account whose name is
+/// the "Paid from" choice, or the only bank account there is. Null when that
+/// cannot be told. Cash is never returned: a bank statement row did not come
+/// out of the till.
+String? _defaultResolveFundAccount(String paidFrom) {
+  final repo = AccountsRepository.instance;
+  final want = paidFrom.trim().toLowerCase();
+  final banks = [
+    for (final a in repo.active())
+      if (!a.isCash) a,
+  ];
+  for (final a in banks) {
+    if (a.name.trim().toLowerCase() == want) return a.id;
+  }
+  return banks.length == 1 ? banks.single.id : null;
+}
+
 /// The note saved with a banked cash-out made from a statement credit.
 String cashDepositNoteFor(LeftOutRow l) {
   final text = 'Bank import: cash deposit, ${l.title.trim()}';
@@ -257,6 +333,13 @@ class ImportReviewController extends ChangeNotifier {
         saveCashOuts,
     Future<int> Function(List<String> ids, String reason)? voidCashOuts,
     Future<bool> Function(List<String> ids)? discardCashOuts,
+    Future<bool> Function(List<String> ids)? discardRepayments,
+    ({int index, String message})? Function(List<FundDraft> drafts)?
+        checkFundEntries,
+    Future<FundSaveResult> Function(FundDraft draft)? saveFundEntry,
+    Future<int> Function(List<String> ids, String reason)? voidFundEntries,
+    Future<bool> Function(List<String> ids)? discardFundEntries,
+    String? Function(String paidFrom)? resolveFundAccount,
     List<LoanChoice> Function()? loadLoans,
     String Function(String categoryId)? categoryName,
   })  : _store = store ?? ImportRulesStore(),
@@ -275,6 +358,12 @@ class ImportReviewController extends ChangeNotifier {
         _saveCashOuts = saveCashOuts ?? _defaultSaveCashOuts,
         _voidCashOuts = voidCashOuts ?? _voidCashOutRecords,
         _discardCashOuts = discardCashOuts ?? _defaultDiscardTopUps,
+        _discardRepayments = discardRepayments ?? _defaultDiscardRepayments,
+        _checkFundEntries = checkFundEntries ?? _defaultCheckFundEntries,
+        _saveFundEntry = saveFundEntry ?? _defaultSaveFundEntry,
+        _voidFundEntries = voidFundEntries ?? _voidFundRecords,
+        _discardFundEntries = discardFundEntries ?? _defaultDiscardFundEntries,
+        _resolveFundAccount = resolveFundAccount ?? _defaultResolveFundAccount,
         _loadLoans = loadLoans ?? _loadActiveLoans,
         _categoryName = categoryName ?? _expenseCategoryName {
     rules = _store.load();
@@ -301,6 +390,13 @@ class ImportReviewController extends ChangeNotifier {
       _saveCashOuts;
   final Future<int> Function(List<String> ids, String reason) _voidCashOuts;
   final Future<bool> Function(List<String> ids) _discardCashOuts;
+  final Future<bool> Function(List<String> ids) _discardRepayments;
+  final ({int index, String message})? Function(List<FundDraft> drafts)
+      _checkFundEntries;
+  final Future<FundSaveResult> Function(FundDraft draft) _saveFundEntry;
+  final Future<int> Function(List<String> ids, String reason) _voidFundEntries;
+  final Future<bool> Function(List<String> ids) _discardFundEntries;
+  final String? Function(String paidFrom) _resolveFundAccount;
   final List<LoanChoice> Function() _loadLoans;
   final String Function(String categoryId) _categoryName;
 
@@ -330,6 +426,10 @@ class ImportReviewController extends ChangeNotifier {
   /// Bank credits marked as a cash deposit, by [ParsedTxn.index]. Kept for
   /// this review only.
   final Set<int> _cashDepositIndexes = {};
+
+  /// How the user classified transfers to an owner, by row id. Kept for this
+  /// review only.
+  final Map<String, OwnerClass> _ownerClasses = {};
 
   /// Active loans, read again on every rebuild of the review.
   List<LoanChoice> _loans = const [];
@@ -366,6 +466,11 @@ class ImportReviewController extends ChangeNotifier {
     final s = summary;
     if (s.selectedRows == 0 && s.cashDepositRows == 0) {
       return 'Tick the rows you want to post.';
+    }
+    if (s.ownerPendingRows > 0) {
+      final n = s.ownerPendingRows;
+      return 'Classify or untick the $n ticked ${n == 1 ? 'transfer' : 'transfers'} '
+          'to an owner. A transfer to an owner is not posted as an expense.';
     }
     if (s.blockingRows > 0) {
       final n = s.blockingRows;
@@ -456,6 +561,7 @@ class ImportReviewController extends ChangeNotifier {
     _splits.clear();
     _pettyCashRows.clear();
     _cashDepositIndexes.clear();
+    _ownerClasses.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
 
@@ -480,6 +586,7 @@ class ImportReviewController extends ChangeNotifier {
     _splits.clear();
     _pettyCashRows.clear();
     _cashDepositIndexes.clear();
+    _ownerClasses.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
     _notify();
@@ -543,6 +650,7 @@ class ImportReviewController extends ChangeNotifier {
       loans: _loans,
       pettyCashRows: _pettyCashRows,
       cashDepositIndexes: _cashDepositIndexes,
+      ownerClasses: _ownerClasses,
     );
     _notify();
   }
@@ -616,7 +724,11 @@ class ImportReviewController extends ChangeNotifier {
     required bool remember,
   }) async {
     final payee = row.payee;
-    if (remember && payee != null && payee.trim().isNotEmpty) {
+    // A payee rule is ignored for transfers to an owner, so none is saved.
+    if (remember &&
+        !row.ownerCandidate &&
+        payee != null &&
+        payee.trim().isNotEmpty) {
       final key = nameKey(payee);
       final ok = await _saveRules(rules.withPayeeRule(payee, categoryId));
       for (final r in _review.rows) {
@@ -627,6 +739,7 @@ class ImportReviewController extends ChangeNotifier {
       _recompute();
       return ok;
     }
+    _ownerClasses.remove(row.id);
     _categoryOverrides[row.id] = categoryId;
     _recompute();
     return true;
@@ -642,6 +755,7 @@ class ImportReviewController extends ChangeNotifier {
     } else {
       _splits[row.id] = clean;
       _pettyCashRows.remove(row.id);
+      _ownerClasses.remove(row.id);
       if (!row.alreadyPosted) _selectionOverrides[row.id] = true;
     }
     _recompute();
@@ -657,6 +771,7 @@ class ImportReviewController extends ChangeNotifier {
       if (row.type != ReviewRowType.spending || row.alreadyPosted) return;
       _pettyCashRows.add(row.id);
       _splits.remove(row.id);
+      _ownerClasses.remove(row.id);
       _selectionOverrides[row.id] = true;
     } else {
       _pettyCashRows.remove(row.id);
@@ -679,6 +794,28 @@ class ImportReviewController extends ChangeNotifier {
     _recompute();
   }
 
+  /// Classifies a transfer to an owner: what it was, and who it went to. The
+  /// row is ticked, since the user is working on it. At posting it becomes a
+  /// Director/Shareholder Funds entry and no expense. Only a transfer to an
+  /// owner that was not posted before can be classified; a split, a petty
+  /// cash mark or a category picked for the row is dropped.
+  void setOwnerClass(ReviewRow row, OwnerClass cls) {
+    if (!row.ownerCandidate || row.alreadyPosted) return;
+    _ownerClasses[row.id] = cls;
+    _splits.remove(row.id);
+    _pettyCashRows.remove(row.id);
+    _categoryOverrides.remove(row.id);
+    _selectionOverrides[row.id] = true;
+    _recompute();
+  }
+
+  /// Takes the classification off, so the transfer waits to be classified
+  /// again.
+  void clearOwnerClass(String rowId) {
+    _ownerClasses.remove(rowId);
+    _recompute();
+  }
+
   /// Takes a split off a row, so it is posted whole under its category again.
   void clearSplit(String rowId) {
     _splits.remove(rowId);
@@ -694,6 +831,24 @@ class ImportReviewController extends ChangeNotifier {
       return remembered;
     }
     return _loans.length == 1 ? _loans.first.id : null;
+  }
+
+  /// The person from the people register whose name matches the payee of a
+  /// transfer to an owner, for the classify screen to preselect. Null when no
+  /// one matches or more than one does.
+  String? suggestedOwnerPersonId(ReviewRow row) {
+    final payee = row.payee;
+    if (payee == null || payee.trim().isEmpty) return null;
+    final owners = OwnersRepository.instance;
+    if (!owners.isReady) return null;
+    String? found;
+    for (final p in owners.active()) {
+      if (NameMatcher([p.name]).matches(payee)) {
+        if (found != null) return null;
+        found = p.id;
+      }
+    }
+    return found;
   }
 
   /// Remembers that repayments to [payee] are for [loanId]. Returns false
@@ -748,15 +903,57 @@ class ImportReviewController extends ChangeNotifier {
       final expenseDrafts = <ExpenseDraft>[];
       final repaymentDrafts = <RepaymentDraft>[];
       final topUpDrafts = <TopUpDraft>[];
+      final fundDrafts = <FundDraft>[];
 
-      // For each row: where its expenses, its repayment and its petty cash
-      // top-up are in the drafts.
+      // For each row: where its expenses, its repayment, its petty cash
+      // top-up and its owner payment are in the drafts.
       final expenseAt = <List<int>>[];
       final repaymentAt = <int?>[];
       final topUpAt = <int?>[];
+      final fundAt = <int?>[];
       final postedAt = DateTime.now();
 
+      // Transfers to an owner the user classified. Each one becomes a
+      // Director/Shareholder Funds entry out of the bank account, and never an
+      // expense, so nothing is counted twice.
+      final ownerRows = [
+        for (final r in rows)
+          if (r.ownerClass != null) r,
+      ];
+      String? fundAccountId;
+      if (ownerRows.isNotEmpty) {
+        if (drawsOnPettyCash(paidFrom)) {
+          return const PostResult.failed(
+              'Transfers to an owner left the bank account. Choose the bank '
+              'account under "Paid from" instead of Cash.');
+        }
+        fundAccountId = _resolveFundAccount(paidFrom);
+        if (fundAccountId == null) {
+          return const PostResult.failed(
+              'Owner payments need one of your bank accounts. Add the account '
+              'under Bank accounts, with the same name as the "Paid from" '
+              'choice, then post again.');
+        }
+      }
+
       for (final r in rows) {
+        final oc = r.ownerClass;
+        if (oc != null) {
+          expenseAt.add(const <int>[]);
+          repaymentAt.add(null);
+          topUpAt.add(null);
+          fundAt.add(fundDrafts.length);
+          fundDrafts.add(FundDraft(
+            kind: oc.kind,
+            date: r.date,
+            amount: r.amount,
+            personId: oc.personId,
+            accountId: fundAccountId!,
+            note: expenseDescriptionFor(r),
+            loanId: oc.loanId,
+          ));
+          continue;
+        }
         if (r.pettyCash) {
           // A cash withdrawal moves money from the bank into the float. It is
           // not an expense, so no expense draft is made.
@@ -774,6 +971,7 @@ class ImportReviewController extends ChangeNotifier {
           expenseAt.add(const <int>[]);
           repaymentAt.add(null);
           topUpAt.add(topUpDrafts.length);
+          fundAt.add(null);
           topUpDrafts.add(draft);
           continue;
         }
@@ -831,6 +1029,7 @@ class ImportReviewController extends ChangeNotifier {
         expenseAt.add(mine);
         repaymentAt.add(repayment);
         topUpAt.add(null);
+        fundAt.add(null);
       }
 
       // Credits marked as cash deposits. Each becomes a banked cash-out into
@@ -880,6 +1079,22 @@ class ImportReviewController extends ChangeNotifier {
               'Nothing was posted. The loans could not be read on this device.');
         }
         if (problem != null) return PostResult.failed(problem);
+      }
+
+      // The owner payments are checked together too, before anything is
+      // written.
+      if (fundDrafts.isNotEmpty) {
+        ({int index, String message})? bad;
+        try {
+          bad = _checkFundEntries(fundDrafts);
+        } catch (_) {
+          return const PostResult.failed(
+              'Nothing was posted. Director/Shareholder Funds could not be '
+              'read on this device.');
+        }
+        if (bad != null) {
+          return PostResult.failed('${ownerRows[bad.index].title}: ${bad.message}');
+        }
       }
 
       var expenseIds = <String>[];
@@ -1035,6 +1250,63 @@ class ImportReviewController extends ChangeNotifier {
         repaymentIds = saved.ids;
       }
 
+      // The owner payments go in last. If one cannot be saved, everything
+      // saved a moment ago in this posting is taken back, so nothing is half
+      // done.
+      var fundIds = <String>[];
+      if (fundDrafts.isNotEmpty) {
+        final savedFund = <String>[];
+        String? failure;
+        for (final d in fundDrafts) {
+          try {
+            final res = await _saveFundEntry(d);
+            final id = res.id;
+            if (!res.ok || id == null) {
+              failure = res.error ??
+                  'The owner payments could not be saved on this device.';
+              break;
+            }
+            savedFund.add(id);
+          } catch (_) {
+            failure = 'The owner payments could not be saved on this device.';
+            break;
+          }
+        }
+        if (failure != null) {
+          Future<bool> attempt(Future<bool> Function() f) async {
+            try {
+              return await f();
+            } catch (_) {
+              return false;
+            }
+          }
+
+          var clean = true;
+          if (savedFund.isNotEmpty) {
+            clean = await attempt(() => _discardFundEntries(savedFund)) && clean;
+          }
+          if (repaymentIds.isNotEmpty) {
+            clean = await attempt(() => _discardRepayments(repaymentIds)) && clean;
+          }
+          if (cashOutIds.isNotEmpty) {
+            clean = await attempt(() => _discardCashOuts(cashOutIds)) && clean;
+          }
+          if (topUpIds.isNotEmpty) {
+            clean = await attempt(() => _discardTopUps(topUpIds)) && clean;
+          }
+          if (expenseIds.isNotEmpty) {
+            clean = await attempt(() => _discardExpenses(expenseIds)) && clean;
+          }
+          return PostResult.failed(clean
+              ? failure
+              : '$failure Some records were saved before this failed. Check '
+                  'the Expenses tab, the petty cash history, the Loans '
+                  'section and Director/Shareholder Funds before trying '
+                  'again.');
+        }
+        fundIds = savedFund;
+      }
+
       final byIndex = <int, ParsedTxn>{
         for (final t in parsed.transactions) t.index: t,
       };
@@ -1046,6 +1318,7 @@ class ImportReviewController extends ChangeNotifier {
           for (final j in expenseAt[i]) expenseIds[j],
           if (repaymentAt[i] != null) repaymentIds[repaymentAt[i]!],
           if (topUpAt[i] != null) topUpIds[topUpAt[i]!],
+          if (fundAt[i] != null) fundIds[fundAt[i]!],
         ];
         final stored = ImportLedger.joinIds(ids);
         for (final index in rows[i].txnIndexes) {
@@ -1073,11 +1346,16 @@ class ImportReviewController extends ChangeNotifier {
         loanRepaymentIds: repaymentIds,
         pettyCashIds: topUpIds,
         cashOutIds: cashOutIds,
+        fundEntryIds: fundIds,
         total: kobo / 100.0,
       ));
       historySaved = historySaved && batchSaved;
       await _ledger.rememberPaidFrom(key, paidFrom);
 
+      var ownerKobo = 0;
+      for (final r in ownerRows) {
+        ownerKobo += (r.amount * 100).round();
+      }
       final result = PostResult.posted(
         count: rows.length + depositRows.length,
         total: kobo / 100.0,
@@ -1087,6 +1365,8 @@ class ImportReviewController extends ChangeNotifier {
         topUpCount: topUpIds.length,
         cashDepositCount: cashOutIds.length,
         cashDepositTotal: depositKobo / 100.0,
+        fundEntryCount: fundIds.length,
+        fundEntryTotal: ownerKobo / 100.0,
       );
       close();
       return result;
@@ -1116,6 +1396,7 @@ class ImportReviewController extends ChangeNotifier {
     final int repaymentsVoided;
     final int topUpsVoided;
     final int cashOutsVoided;
+    final int fundsVoided;
     try {
       voided = batch.expenseIds.isEmpty
           ? 0
@@ -1129,17 +1410,22 @@ class ImportReviewController extends ChangeNotifier {
       cashOutsVoided = batch.cashOutIds.isEmpty
           ? 0
           : await _voidCashOuts(batch.cashOutIds, reason);
+      fundsVoided = batch.fundEntryIds.isEmpty
+          ? 0
+          : await _voidFundEntries(batch.fundEntryIds, reason);
     } catch (_) {
       _notify();
       return const UndoResult.failed(
-          'Some expenses, loan repayments, petty cash top-ups or cash '
-          'deposits could not be voided. Tap Undo again to finish.');
+          'Some expenses, loan repayments, petty cash top-ups, cash '
+          'deposits or owner payments could not be voided. Tap Undo again to '
+          'finish.');
     }
     await _ledger.markBatchUndone(batch.id, DateTime.now());
     _notify();
     return UndoResult.undone(voided,
         repaymentCount: repaymentsVoided,
         topUpCount: topUpsVoided,
-        cashOutCount: cashOutsVoided);
+        cashOutCount: cashOutsVoided,
+        fundEntryCount: fundsVoided);
   }
 }

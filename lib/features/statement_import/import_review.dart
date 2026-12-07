@@ -1,4 +1,5 @@
 import 'models/parsed_txn.dart';
+import 'owner_class.dart';
 import 'rules/category_type.dart';
 import 'rules/import_categorizer.dart';
 import 'rules/import_rules.dart';
@@ -81,6 +82,16 @@ class ReviewRow {
   /// a petty cash top-up and no expense, so it has no category and no split.
   final bool pettyCash;
 
+  /// The payee is one of the owner's own names and the account is the
+  /// business's. Such a transfer is never posted as an expense by default: it
+  /// waits to be classified (loan repayment, dividend, advance, drawings).
+  final bool ownerCandidate;
+
+  /// How the user classified this transfer to an owner. A classified row posts
+  /// a Director/Shareholder Funds entry and no expense, so it has no category,
+  /// no split and no petty cash mark.
+  final OwnerClass? ownerClass;
+
   const ReviewRow({
     required this.id,
     required this.type,
@@ -102,9 +113,25 @@ class ReviewRow {
     this.split,
     this.blockPost = false,
     this.pettyCash = false,
+    this.ownerCandidate = false,
+    this.ownerClass,
   });
 
   bool get flagged => flagReason != null;
+
+  /// A transfer to an owner that is still waiting to be classified. A
+  /// category the user picked for it (it was business spending after all)
+  /// ends the wait.
+  bool get ownerPending =>
+      ownerCandidate &&
+      ownerClass == null &&
+      split == null &&
+      !pettyCash &&
+      !categoryChanged &&
+      !alreadyPosted;
+
+  /// Posts a Director/Shareholder Funds entry.
+  bool get isOwnerPayment => ownerClass != null;
   bool get isSplit => split != null;
 
   /// A split that includes a loan repayment.
@@ -131,6 +158,8 @@ class ReviewRow {
         split: split,
         blockPost: block || blockPost,
         pettyCash: pettyCash,
+        ownerCandidate: ownerCandidate,
+        ownerClass: ownerClass,
       );
 }
 
@@ -211,6 +240,16 @@ class ReviewSummary {
   final int cashDepositRows;
   final double cashDepositTotal;
 
+  /// Ticked transfers to an owner that were classified (not posted before),
+  /// and their total. They post Director/Shareholder Funds entries, not
+  /// expenses.
+  final int ownerPaymentRows;
+  final double ownerPaymentTotal;
+
+  /// Ticked transfers to an owner still waiting to be classified. They block
+  /// posting: nothing may be counted as an expense by accident.
+  final int ownerPendingRows;
+
   const ReviewSummary({
     required this.totalRows,
     required this.selectedRows,
@@ -227,6 +266,9 @@ class ReviewSummary {
     this.pettyCashTotal = 0,
     this.cashDepositRows = 0,
     this.cashDepositTotal = 0,
+    this.ownerPaymentRows = 0,
+    this.ownerPaymentTotal = 0,
+    this.ownerPendingRows = 0,
   });
 }
 
@@ -243,6 +285,9 @@ ReviewSummary summarizeReview(ReviewBuild build) {
   var pettyKobo = 0;
   var depositRows = 0;
   var depositKobo = 0;
+  var ownerRows = 0;
+  var ownerKobo = 0;
+  var ownerPending = 0;
   for (final l in build.leftOut) {
     if (l.cashDeposit && !l.alreadyPosted) {
       depositRows++;
@@ -261,8 +306,14 @@ ReviewSummary summarizeReview(ReviewBuild build) {
         pettyRows++;
         pettyKobo += _kobo(r.amount);
       }
+      if (r.isOwnerPayment && !r.alreadyPosted) {
+        ownerRows++;
+        ownerKobo += _kobo(r.amount);
+      }
+      if (r.ownerPending) ownerPending++;
       final noCategory = !r.isSplit &&
           !r.pettyCash &&
+          !r.isOwnerPayment &&
           (r.categoryId == null || r.categoryId!.isEmpty);
       if (r.alreadyPosted || noCategory || r.blockPost) {
         blocking++;
@@ -289,6 +340,9 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     pettyCashTotal: _money(pettyKobo),
     cashDepositRows: depositRows,
     cashDepositTotal: _money(depositKobo),
+    ownerPaymentRows: ownerRows,
+    ownerPaymentTotal: _money(ownerKobo),
+    ownerPendingRows: ownerPending,
   );
 }
 
@@ -303,6 +357,8 @@ class ReviewGroup {
   bool get isSplitGroup => categoryId == splitGroupKey;
 
   bool get isPettyCashGroup => categoryId == pettyCashGroupKey;
+
+  bool get isOwnerGroup => categoryId == ownerGroupKey;
 
   int get selectedCount => rows.where((r) => r.selected).length;
 
@@ -321,6 +377,9 @@ const String splitGroupKey = '\u0000split';
 /// The group key of rows marked as a cash withdrawal into petty cash.
 const String pettyCashGroupKey = '\u0000petty';
 
+/// The group key of transfers to an owner, classified or waiting to be.
+const String ownerGroupKey = '\u0000owner';
+
 /// Groups rows by category, sorted by category name. Split rows form one
 /// group of their own, first, then cash withdrawals into petty cash. Rows with
 /// no category come last.
@@ -332,7 +391,11 @@ List<ReviewGroup> groupRows(
   for (final r in rows) {
     final key = r.isSplit
         ? splitGroupKey
-        : (r.pettyCash ? pettyCashGroupKey : r.categoryId);
+        : r.pettyCash
+            ? pettyCashGroupKey
+            : (r.isOwnerPayment || r.ownerPending)
+                ? ownerGroupKey
+                : r.categoryId;
     map.putIfAbsent(key, () => []).add(r);
   }
   final groups = [
@@ -343,7 +406,9 @@ List<ReviewGroup> groupRows(
             ? 'Split rows and loan repayments'
             : e.key == pettyCashGroupKey
                 ? 'Cash withdrawals (petty cash)'
-                : nameOf(e.key),
+                : e.key == ownerGroupKey
+                    ? 'Transfers to an owner'
+                    : nameOf(e.key),
         e.value,
       ),
   ];
@@ -356,6 +421,10 @@ List<ReviewGroup> groupRows(
       return b.categoryId == pettyCashGroupKey ? 0 : -1;
     }
     if (b.categoryId == pettyCashGroupKey) return 1;
+    if (a.categoryId == ownerGroupKey) {
+      return b.categoryId == ownerGroupKey ? 0 : -1;
+    }
+    if (b.categoryId == ownerGroupKey) return 1;
     if (a.categoryId == null) return b.categoryId == null ? 0 : 1;
     if (b.categoryId == null) return -1;
     return a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -401,6 +470,11 @@ String _leftOutReason(ParsedTxn t) {
       return 'Left out';
   }
 }
+
+const String _ownerTransferFlag =
+    'Transfer to an owner. Choose what it was (loan repayment, dividend, '
+    'advance or drawings), or pick a category if it was business spending. '
+    'It is not posted as an expense until you do.';
 
 const String _chargesUnmapped =
     'Bank charges are not set to one of your categories yet.';
@@ -463,6 +537,7 @@ ReviewBuild buildReview({
   List<LoanChoice> loans = const [],
   Set<String> pettyCashRows = const {},
   Set<int> cashDepositIndexes = const {},
+  Map<String, OwnerClass> ownerClasses = const {},
 }) {
   bool usable(String? id) =>
       id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
@@ -491,19 +566,34 @@ ReviewBuild buildReview({
       final id = 'r${t.index}';
       final picked = categoryOverrides[id];
       final changed = usable(picked);
-      final categoryId = changed ? picked : decision.categoryId;
       final posted = alreadyPosted.contains(t.index);
+
+      // A transfer to one of the owner's own names, from the business's
+      // account, is not an expense unless the user says so by picking a
+      // category for it. Whatever category a payee rule or the note would
+      // suggest is not used: it waits to be classified instead.
+      final candidate =
+          decision.ownerTransfer && role == AccountRole.business;
+      final ownerClass = (candidate && !posted) ? ownerClasses[id] : null;
+      final categoryId =
+          changed ? picked : (candidate ? null : decision.categoryId);
       final selected = selectionOverrides[id] ?? (!decision.skipped && !posted);
 
       // A cash withdrawal into petty cash is never split, and an already
-      // posted row can no longer be marked.
-      final petty = pettyCashRows.contains(id) && !posted;
-      final split = petty ? null : splitOverrides[id]?.normalized();
+      // posted row can no longer be marked. A classified owner transfer is
+      // neither: it posts one Director/Shareholder Funds entry.
+      final petty = pettyCashRows.contains(id) && !posted && ownerClass == null;
+      final split =
+          (petty || ownerClass != null) ? null : splitOverrides[id]?.normalized();
       String? flag;
       if (selected) {
         if (posted) flag = _alreadyPostedFlag;
-        if (split == null && !petty) {
-          flag ??= changed ? null : _decisionFlag(decision, categoryId);
+        if (split == null && !petty && ownerClass == null) {
+          if (candidate) {
+            flag ??= changed ? null : _ownerTransferFlag;
+          } else {
+            flag ??= changed ? null : _decisionFlag(decision, categoryId);
+          }
         }
         flag ??= issueByRow[t.sourceRow];
       }
@@ -536,8 +626,10 @@ ReviewBuild buildReview({
         amount: t.debit,
         sourceRow: t.sourceRow,
         payee: (payee != null && payee.isNotEmpty) ? payee : null,
-        categoryId: (split != null || petty) ? null : categoryId,
-        categoryChanged: (split != null || petty) ? false : changed,
+        categoryId:
+            (split != null || petty || ownerClass != null) ? null : categoryId,
+        categoryChanged:
+            (split != null || petty || ownerClass != null) ? false : changed,
         selected: selected,
         skipLabel: posted
             ? 'Already posted'
@@ -549,6 +641,8 @@ ReviewBuild buildReview({
         split: split,
         blockPost: blockPost,
         pettyCash: petty,
+        ownerCandidate: candidate,
+        ownerClass: ownerClass,
       );
       rows.add(row);
       byTxn[t] = row;

@@ -501,13 +501,15 @@ class _ImportSettingsPageState extends State<ImportSettingsPage> {
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           title: const Text(
-                              'Count transfers to my own accounts as business expenses'),
+                              'Flag transfers to my own accounts to classify'),
                           subtitle: const Text(
-                              'A transfer to one of your names is posted as '
-                              'an expense. Its category comes from the note '
-                              'on the transfer. When there is none you must '
-                              'choose it. Turn off to leave these transfers '
-                              'out of the import.'),
+                              'A transfer from the business account to one of '
+                              'your names is not an expense. It is flagged so '
+                              'you can say what it was: a loan repayment, a '
+                              'dividend, an advance or drawings. It is saved '
+                              'in Director/Shareholder Funds and never counted '
+                              'as an expense. Turn off to leave these '
+                              'transfers unticked.'),
                           value: _rules.countOwnerTransfers,
                           onChanged: _busy
                               ? null

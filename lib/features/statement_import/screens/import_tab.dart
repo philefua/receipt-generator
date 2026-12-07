@@ -6,12 +6,19 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../../state/app_state_controller.dart';
+import '../../finance/business_profile_repository.dart';
 import '../../finance/finance_repository.dart';
+import '../../finance/funds_repository.dart';
+import '../../finance/loan_repository.dart';
 import '../../finance/models/expense_category.dart';
+import '../../finance/models/fund_entry.dart';
+import '../../finance/models/owner_person.dart';
+import '../../finance/owners_repository.dart';
 import '../../finance/petty_cash_math.dart';
 import '../import_batch.dart';
 import '../import_review.dart';
 import '../import_review_controller.dart';
+import '../owner_class.dart';
 import '../raw_sheet.dart';
 import '../rules/import_rules.dart';
 import '../rules/rules_transfer.dart';
@@ -395,6 +402,33 @@ class _StatementImportTabState extends State<StatementImportTab>
     }
   }
 
+  /// One line saying how a transfer to an owner was classified.
+  String _ownerLine(ReviewRow r) {
+    final c = r.ownerClass;
+    if (c == null) return '';
+    final type = BusinessProfileRepository.instance.profile.type;
+    final who =
+        OwnersRepository.instance.byId(c.personId)?.name ?? 'an unknown person';
+    return 'Owner payment: ${FundKind.label(c.kind, type)} to $who '
+        '(saved in Director/Shareholder Funds, not an expense)';
+  }
+
+  Future<void> _openOwnerClass(
+      ReviewRow r, String Function(double) fmt) async {
+    final picked = await showModalBottomSheet<OwnerClass>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _OwnerClassSheet(
+        row: r,
+        fmt: fmt,
+        initial: r.ownerClass,
+        suggestedPersonId: _c.suggestedOwnerPersonId(r),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    _c.setOwnerClass(r, picked);
+  }
+
   Future<void> _openRow(
       ReviewRow r, String Function(double) fmt, DateFormat dayFmt) async {
     await showModalBottomSheet<void>(
@@ -436,6 +470,8 @@ class _StatementImportTabState extends State<StatementImportTab>
                 const SizedBox(height: 12),
                 if (r.split != null)
                   Text('Split: ${_splitLine(r, fmt)}')
+                else if (r.ownerClass != null)
+                  Text(_ownerLine(r))
                 else if (r.pettyCash)
                   const Text(
                       'Cash withdrawal into petty cash. It adds to the float, '
@@ -452,14 +488,37 @@ class _StatementImportTabState extends State<StatementImportTab>
                     _c.toggleRow(r.id, v);
                   },
                 ),
-                if (r.split == null && !r.pettyCash)
+                if (r.ownerCandidate && !r.alreadyPosted) ...[
+                  FilledButton.tonalIcon(
+                    onPressed: () async {
+                      Navigator.of(ctx).pop();
+                      await _openOwnerClass(r, fmt);
+                    },
+                    icon: const Icon(Icons.how_to_reg_outlined),
+                    label: Text(r.ownerClass == null
+                        ? 'Classify this transfer to an owner\u2026'
+                        : 'Change the classification\u2026'),
+                  ),
+                  if (r.ownerClass != null)
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(ctx).pop();
+                        _c.clearOwnerClass(r.id);
+                      },
+                      child: const Text('Remove the classification'),
+                    ),
+                  const SizedBox(height: 8),
+                ],
+                if (r.split == null && !r.pettyCash && r.ownerClass == null)
                   OutlinedButton.icon(
                     onPressed: () async {
                       Navigator.of(ctx).pop();
                       await _changeCategory(r);
                     },
                     icon: const Icon(Icons.category_outlined),
-                    label: const Text('Change category'),
+                    label: Text(r.ownerCandidate
+                        ? 'It was business spending: choose a category'
+                        : 'Change category'),
                   ),
                 if (r.type == ReviewRowType.spending && !r.alreadyPosted) ...[
                   const SizedBox(height: 8),
@@ -537,18 +596,20 @@ class _StatementImportTabState extends State<StatementImportTab>
     final m = b.loanRepaymentIds.length;
     final k = b.pettyCashIds.length;
     final dep = b.cashOutIds.length;
+    final own = b.fundEntryIds.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Undo this import?'),
         content: Text(
-          'This voids ${_recordsText(n, m, topUps: k, cashDeposits: dep)} '
+          'This voids ${_recordsText(n, m, topUps: k, cashDeposits: dep, ownerPayments: own)} '
           '(${fmt(b.total)}) posted from ${b.fileName}. They stay in the '
           'Expenses list, the Loans section and the petty cash history, '
           'struck through, and the statement rows can be imported again. A '
           'loan balance goes back up by the principal that was repaid'
           '${k > 0 ? ', and the petty cash float goes back down by the cash that was added' : ''}'
-          '${dep > 0 ? '. A voided cash deposit puts the cash back in the petty cash float and takes it out of the bank column of the Cashflow' : ''}.',
+          '${dep > 0 ? '. A voided cash deposit puts the cash back in the petty cash float and takes it out of the bank column of the Cashflow' : ''}'
+          '${own > 0 ? '. A voided owner payment goes back to what it was before in Director/Shareholder Funds, and a voided loan repayment raises the loan balance again' : ''}.',
         ),
         actions: [
           TextButton(
@@ -572,16 +633,24 @@ class _StatementImportTabState extends State<StatementImportTab>
       _snack(r.error ?? 'The import could not be undone.', error: true);
       return;
     }
-    final rest = (n + m + k + dep) -
-        (r.count + r.repaymentCount + r.topUpCount + r.cashOutCount);
-    _snack('Undone: ${_recordsText(r.count, r.repaymentCount, topUps: r.topUpCount, cashDeposits: r.cashOutCount)} voided'
+    final rest = (n + m + k + dep + own) -
+        (r.count +
+            r.repaymentCount +
+            r.topUpCount +
+            r.cashOutCount +
+            r.fundEntryCount);
+    _snack('Undone: ${_recordsText(r.count, r.repaymentCount, topUps: r.topUpCount, cashDeposits: r.cashOutCount, ownerPayments: r.fundEntryCount)} voided'
         '${rest > 0 ? ' ($rest were already voided)' : ''}.');
   }
 
   String _recordsText(int expenses, int repayments,
-      {int topUps = 0, int cashDeposits = 0}) {
+      {int topUps = 0, int cashDeposits = 0, int ownerPayments = 0}) {
     final parts = <String>[
-      if (expenses > 0 || (repayments == 0 && topUps == 0 && cashDeposits == 0))
+      if (expenses > 0 ||
+          (repayments == 0 &&
+              topUps == 0 &&
+              cashDeposits == 0 &&
+              ownerPayments == 0))
         '$expenses ${expenses == 1 ? 'expense' : 'expenses'}',
       if (repayments > 0)
         '$repayments loan ${repayments == 1 ? 'repayment' : 'repayments'}',
@@ -589,6 +658,8 @@ class _StatementImportTabState extends State<StatementImportTab>
         '$topUps petty cash ${topUps == 1 ? 'top-up' : 'top-ups'}',
       if (cashDeposits > 0)
         '$cashDeposits cash ${cashDeposits == 1 ? 'deposit' : 'deposits'}',
+      if (ownerPayments > 0)
+        '$ownerPayments owner ${ownerPayments == 1 ? 'payment' : 'payments'}',
     ];
     if (parts.length <= 2) return parts.join(' and ');
     return '${parts.sublist(0, parts.length - 1).join(', ')} and ${parts.last}';
@@ -611,8 +682,8 @@ class _StatementImportTabState extends State<StatementImportTab>
               Text('Earlier imports', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Undo voids every expense, loan repayment and petty cash top-up '
-                'an import posted. Nothing is deleted.',
+                'Undo voids every expense, loan repayment, petty cash top-up '
+                'and owner payment an import posted. Nothing is deleted.',
                 style: theme.textTheme.bodySmall,
               ),
               for (final b in batches)
@@ -623,7 +694,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                       maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(
                     '${when.format(b.postedAt)} \u00B7 '
-                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length, topUps: b.pettyCashIds.length, cashDeposits: b.cashOutIds.length)} '
+                    '${_recordsText(b.expenseIds.length, b.loanRepaymentIds.length, topUps: b.pettyCashIds.length, cashDeposits: b.cashOutIds.length, ownerPayments: b.fundEntryIds.length)} '
                     '\u00B7 ${fmt(b.total)}'
                     '${b.undone ? ' \u00B7 Undone' : ''}',
                   ),
@@ -651,7 +722,10 @@ class _StatementImportTabState extends State<StatementImportTab>
     }
 
     final s = _c.summary;
-    final expensePart = s.selectedTotal - s.repaymentTotal - s.pettyCashTotal;
+    final expensePart = s.selectedTotal -
+        s.repaymentTotal -
+        s.pettyCashTotal -
+        s.ownerPaymentTotal;
     final failedChecks = _c.validation?.hasErrors ?? false;
     final remembered = _c.rememberedPaidFrom;
     var selected = (remembered != null && options.contains(remembered))
@@ -674,7 +748,8 @@ class _StatementImportTabState extends State<StatementImportTab>
               children: [
                 if (s.repaymentRows == 0 &&
                     s.pettyCashRows == 0 &&
-                    s.cashDepositRows == 0)
+                    s.cashDepositRows == 0 &&
+                    s.ownerPaymentRows == 0)
                   Text('${fmt(s.selectedTotal)} will be saved as expenses.')
                 else ...[
                   if (expensePart > 0.004)
@@ -693,6 +768,23 @@ class _StatementImportTabState extends State<StatementImportTab>
                         'from ${s.pettyCashRows} cash '
                         '${s.pettyCashRows == 1 ? 'withdrawal' : 'withdrawals'}. '
                         'No expense is made, and profit does not change.'),
+                  ],
+                  if (s.ownerPaymentRows > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('${fmt(s.ownerPaymentTotal)} will be saved in '
+                        'Director/Shareholder Funds as '
+                        '${s.ownerPaymentRows} owner '
+                        '${s.ownerPaymentRows == 1 ? 'payment' : 'payments'} '
+                        'out of the bank account chosen below. They are not '
+                        'expenses, so profit does not change.'),
+                    if (drawsOnPettyCash(selected))
+                      Text(
+                        'Choose the bank account the money left, not Cash.',
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                   ],
                   if (s.cashDepositRows > 0) ...[
                     const SizedBox(height: 4),
@@ -762,7 +854,8 @@ class _StatementImportTabState extends State<StatementImportTab>
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: (s.cashDepositRows > 0 && drawsOnPettyCash(selected))
+              onPressed: ((s.cashDepositRows > 0 || s.ownerPaymentRows > 0) &&
+                      drawsOnPettyCash(selected))
                   ? null
                   : () => Navigator.of(ctx).pop(selected),
               child: Text(failedChecks ? 'Post anyway' : 'Post'),
@@ -780,9 +873,15 @@ class _StatementImportTabState extends State<StatementImportTab>
       return;
     }
     final what = _recordsText(result.expenseCount, result.repaymentCount,
-        topUps: result.topUpCount, cashDeposits: result.cashDepositCount);
+        topUps: result.topUpCount,
+        cashDeposits: result.cashDepositCount,
+        ownerPayments: result.fundEntryCount);
     final onlyDeposits = result.cashDepositCount > 0 &&
-        result.expenseCount + result.repaymentCount + result.topUpCount == 0;
+        result.expenseCount +
+                result.repaymentCount +
+                result.topUpCount +
+                result.fundEntryCount ==
+            0;
     final shown = onlyDeposits ? result.cashDepositTotal : result.total;
     final done = 'Posted ${result.count} '
         '${result.count == 1 ? 'row' : 'rows'} (${fmt(shown)}) as '
@@ -1220,7 +1319,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                   value: 'skip', child: Text('Untick all in this group')),
               const PopupMenuItem<String>(
                   value: 'tick', child: Text('Tick all in this group')),
-              if (!g.isSplitGroup && !g.isPettyCashGroup)
+              if (!g.isSplitGroup && !g.isPettyCashGroup && !g.isOwnerGroup)
                 const PopupMenuItem<String>(
                     value: 'move',
                     child: Text('Move all to another category')),
@@ -1260,6 +1359,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                 maxLines: 3, overflow: TextOverflow.ellipsis),
           if (r.pettyCash)
             const Text('Cash withdrawal into petty cash (not an expense)'),
+          if (r.ownerClass != null) Text(_ownerLine(r)),
           if (r.flagReason != null)
             Text(
               'Check: ${r.flagReason}',
@@ -1581,6 +1681,246 @@ class _AccountDialogState extends State<_AccountDialog> {
 }
 
 /// What the split sheet hands back: a split, or null to take the split off.
+/// Chooses what a transfer to an owner was (loan repayment, dividend, advance
+/// or drawings) and who it went to. Only choices that can be saved are
+/// offered: a dividend goes to a shareholder who holds shares on that date, an
+/// advance to a director, a loan repayment to someone the company still owes.
+class _OwnerClassSheet extends StatefulWidget {
+  final ReviewRow row;
+  final String Function(double) fmt;
+  final OwnerClass? initial;
+  final String? suggestedPersonId;
+
+  const _OwnerClassSheet({
+    required this.row,
+    required this.fmt,
+    this.initial,
+    this.suggestedPersonId,
+  });
+
+  @override
+  State<_OwnerClassSheet> createState() => _OwnerClassSheetState();
+}
+
+class _OwnerClassSheetState extends State<_OwnerClassSheet> {
+  late final String _type;
+  late final List<String> _kinds;
+  String? _kind;
+  String? _personId;
+  String? _loanId;
+
+  @override
+  void initState() {
+    super.initState();
+    _type = BusinessProfileRepository.instance.profile.type;
+    final allowed = FundKind.allowedFor(_type);
+    _kinds = [
+      for (final k in OwnerClass.kinds)
+        if (allowed.contains(k)) k,
+    ];
+    final init = widget.initial;
+    if (init != null && _kinds.contains(init.kind)) {
+      _kind = init.kind;
+      _personId = init.personId;
+      _loanId = init.loanId.isEmpty ? null : init.loanId;
+    } else if (_kinds.length == 1) {
+      _kind = _kinds.single;
+    }
+    _settlePerson();
+  }
+
+  bool _canReceive(OwnerPerson p, String kind) {
+    if (kind == FundKind.dividend) {
+      return p.hasRole(OwnerRole.shareholder) && p.sharesAt(widget.row.date) > 0;
+    }
+    if (kind == FundKind.directorAdvance) return p.hasRole(OwnerRole.director);
+    if (kind == FundKind.loanRepayment) {
+      return FundsRepository.instance.ownerLoansFor(p.id).isNotEmpty;
+    }
+    return true;
+  }
+
+  List<OwnerPerson> _people() {
+    final kind = _kind;
+    final owners = OwnersRepository.instance;
+    if (kind == null || !owners.isReady) return const [];
+    return [
+      for (final p in owners.active())
+        if (_canReceive(p, kind)) p,
+    ];
+  }
+
+  List<LoanSnapshot> _loans() {
+    final pid = _personId;
+    if (_kind != FundKind.loanRepayment || pid == null) return const [];
+    return FundsRepository.instance.ownerLoansFor(pid);
+  }
+
+  /// Keeps the person and the loan to choices that are still offered.
+  void _settlePerson() {
+    final people = _people();
+    if (!people.any((p) => p.id == _personId)) {
+      final s = widget.suggestedPersonId;
+      if (s != null && people.any((p) => p.id == s)) {
+        _personId = s;
+      } else if (people.length == 1) {
+        _personId = people.single.id;
+      } else {
+        _personId = null;
+      }
+    }
+    final loans = _loans();
+    if (!loans.any((l) => l.loan.id == _loanId)) _loanId = null;
+  }
+
+  String _noOneText(String kind) {
+    if (kind == FundKind.dividend) {
+      return 'No one can be paid a dividend on this date: it goes to a '
+          'shareholder who holds shares that day. Check the people register.';
+    }
+    if (kind == FundKind.directorAdvance) {
+      return 'No director is in the people register. Add one first.';
+    }
+    if (kind == FundKind.loanRepayment) {
+      return 'No one is owed on a loan. Enter the loan under '
+          'Director/Shareholder Funds first.';
+    }
+    return 'No one is in the people register. Add the owner first.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final kind = _kind;
+    final people = _people();
+    final loans = _loans();
+    final needLoanChoice = loans.length > 1;
+    final ready = kind != null &&
+        _personId != null &&
+        (!needLoanChoice || _loanId != null);
+    final dayFmt = DateFormat('d MMM yyyy');
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(
+            16, 16, 16, 16 + MediaQuery.of(context).viewInsets.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Transfer to an owner', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text('${widget.row.title} \u00B7 ${widget.fmt(widget.row.amount)}'
+                ' \u00B7 ${dayFmt.format(widget.row.date)}'),
+            const SizedBox(height: 8),
+            const Text(
+                'This is not a business expense. It is saved in '
+                'Director/Shareholder Funds, out of the bank account you '
+                'choose when you post.'),
+            const SizedBox(height: 12),
+            if (_kinds.isEmpty)
+              const Text(
+                  'Choose and save the business type first, then classify '
+                  'this transfer.')
+            else ...[
+              Text('What was it?', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final k in _kinds)
+                    ChoiceChip(
+                      label: Text(FundKind.label(k, _type)),
+                      selected: k == kind,
+                      onSelected: (_) => setState(() {
+                        _kind = k;
+                        _settlePerson();
+                      }),
+                    ),
+                ],
+              ),
+              if (kind != null) ...[
+                const SizedBox(height: 4),
+                Text(FundKind.help(kind), style: theme.textTheme.bodySmall),
+                const SizedBox(height: 12),
+                if (people.isEmpty)
+                  Text(_noOneText(kind),
+                      style: TextStyle(color: theme.colorScheme.error))
+                else
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('person_$kind'),
+                    initialValue: _personId,
+                    decoration: const InputDecoration(
+                      labelText: 'Paid to',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final p in people)
+                        DropdownMenuItem(value: p.id, child: Text(p.name)),
+                    ],
+                    onChanged: (v) => setState(() {
+                      _personId = v;
+                      _settlePerson();
+                    }),
+                  ),
+                if (needLoanChoice) ...[
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('loan_$_personId'),
+                    initialValue: _loanId,
+                    decoration: const InputDecoration(
+                      labelText: 'Which loan',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final l in loans)
+                        DropdownMenuItem(
+                          value: l.loan.id,
+                          child: Text(
+                              '${dayFmt.format(l.loan.dateReceived)}: '
+                              '${widget.fmt(l.outstandingMinor / 100.0)} owed'),
+                        ),
+                    ],
+                    onChanged: (v) => setState(() => _loanId = v),
+                  ),
+                ],
+              ],
+            ],
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: !ready
+                        ? null
+                        : () => Navigator.of(context).pop(OwnerClass(
+                              kind: kind,
+                              personId: _personId!,
+                              loanId: kind == FundKind.loanRepayment
+                                  ? (loans.length == 1
+                                      ? loans.single.loan.id
+                                      : (_loanId ?? ''))
+                                  : '',
+                            )),
+                    child: const Text('Use this'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _SplitResult {
   final RowSplit? split;
   final bool remember;

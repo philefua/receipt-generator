@@ -6,6 +6,7 @@ import 'package:hive/hive.dart';
 
 import '../finance/expense_repository.dart';
 import '../finance/finance_boxes.dart';
+import '../finance/funds_repository.dart';
 import '../finance/loan_repository.dart';
 import '../finance/petty_cash_repository.dart';
 import 'import_batch.dart';
@@ -23,7 +24,9 @@ String _sha(String text) => sha256.convert(utf8.encode(text)).toString();
 /// joined by commas when one debit was split into several records (expenses
 /// `exp_...` and a loan repayment `lt_...`). A cash withdrawal posted to
 /// petty cash is a top-up `pc_...` and makes no expense. A bank credit marked
-/// as a cash deposit is a banked cash-out `po_...` and makes no income.
+/// as a cash deposit is a banked cash-out `po_...` and makes no income. A
+/// transfer to an owner the user classified is a Director/Shareholder Funds
+/// entry `fnd_...` and makes no expense.
 ///
 /// A row counts as "already posted" while at least one of its records still
 /// exists and is not voided. Voiding all of them frees the statement row to
@@ -53,6 +56,10 @@ class ImportLedger {
     if (id.startsWith(loanRepaymentPrefix)) {
       final t = LoanRepository.instance.transactionBox?.get(id);
       return t != null && t.voidedAt == null;
+    }
+    if (id.startsWith(FundsRepository.idPrefix)) {
+      final f = FundsRepository.instance.byId(id);
+      return f != null && !f.isVoided;
     }
     final e = ExpenseRepository.instance.box?.get(id);
     return e != null && !e.isVoided;

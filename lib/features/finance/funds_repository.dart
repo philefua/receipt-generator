@@ -507,6 +507,127 @@ class FundsRepository {
     return FundSaveResult.saved(id, warning: warning);
   }
 
+  /// Checks several drafts together without saving anything, for a caller
+  /// that saves them one after another (the statement importer). Every check
+  /// [add] makes on its own runs here too, and the loan repayments are also
+  /// checked against each other: two repayments in one batch cannot together
+  /// take a loan, or what is owed to the person, below zero.
+  ///
+  /// Returns the position of the first draft that cannot be saved and why, or
+  /// null when all of them can.
+  ({int index, String message})? checkBatch(List<FundDraft> drafts,
+      {DateTime? now}) {
+    if (box == null) return (index: 0, message: _unavailable);
+    final type = BusinessProfileRepository.instance.profile.type;
+    if (!BusinessType.isValid(type)) {
+      return (index: 0, message: 'Choose and save the business type first.');
+    }
+    final clock = now ?? DateTime.now();
+    final owners = OwnersRepository.instance;
+    final accounts = AccountsRepository.instance;
+    final allowed = FundKind.allowedFor(type);
+    final existing = all();
+    final pending = <FundEntry>[];
+    final principalByLoan = <String, int>{};
+
+    for (var i = 0; i < drafts.length; i++) {
+      final d = drafts[i];
+      if (!allowed.contains(d.kind)) {
+        return (
+          index: i,
+          message:
+              'This kind of entry is not available for a ${BusinessType.label(type)}.',
+        );
+      }
+      final basic = problemWith(d, clock);
+      if (basic != null) return (index: i, message: basic);
+      final personErr = _personProblem(d, owners);
+      if (personErr != null) return (index: i, message: personErr);
+      final accountErr = _accountProblem(d, accounts);
+      if (accountErr != null) return (index: i, message: accountErr);
+
+      final entry = FundEntry(
+        id: 'check_$i',
+        kind: d.kind,
+        date: dateOnly(d.date),
+        createdAt: clock,
+        amountMinor: (d.amount * 100).round(),
+        personId: d.personId.trim(),
+        accountId: FundKind.needsAccount(d.kind) ? d.accountId.trim() : '',
+      );
+      pending.add(entry);
+
+      if (d.kind == FundKind.loanRepayment) {
+        final options = ownerLoansFor(entry.personId);
+        var target = d.loanId.trim();
+        if (target.isEmpty) {
+          if (options.length == 1) {
+            target = options.first.loan.id;
+          } else if (options.length > 1) {
+            return (
+              index: i,
+              message: 'Choose which loan this repayment is for.',
+            );
+          }
+        } else if (!options.any((o) => o.loan.id == target)) {
+          return (
+            index: i,
+            message: 'That loan is not one this person is still owed on.',
+          );
+        }
+        if (target.isNotEmpty) {
+          final used = (principalByLoan[target] ?? 0) + entry.amountMinor;
+          principalByLoan[target] = used;
+          final snap = options.firstWhere((o) => o.loan.id == target);
+          if (used > snap.outstandingMinor) {
+            return (
+              index: i,
+              message: 'That is more than is still owed on the loan.',
+            );
+          }
+        }
+        final bad =
+            firstNegativeLoanDate([...existing, ...pending], entry.personId);
+        if (bad != null) {
+          final name = owners.byId(entry.personId)?.name ?? 'this person';
+          return (
+            index: i,
+            message: 'The company does not owe $name that much on ${ymd(bad)}. '
+                'A repayment cannot be more than the loans received up to '
+                'that date.',
+          );
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Takes back entries that were saved a moment ago in a posting that then
+  /// failed, together with the loan record each one made. Not a user action:
+  /// nothing is left behind, as if they had never been saved. Returns false
+  /// when something could not be taken back.
+  Future<bool> discardEntries(List<String> ids) async {
+    final b = box;
+    if (b == null) return false;
+    final loans = LoanRepository.instance;
+    var ok = true;
+    for (final id in ids) {
+      try {
+        final e = byId(id);
+        if (e != null) {
+          if (e.loanTxnId.isNotEmpty) await loans.discardRepayment(e.loanTxnId);
+          if (e.kind == FundKind.directorLoan && e.loanId.isNotEmpty) {
+            await loans.discardLoan(e.loanId);
+          }
+        }
+        await b.delete(id);
+      } catch (_) {
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
   FundEntry _withLoanLinks(FundEntry e,
           {required String loanId, String loanTxnId = ''}) =>
       FundEntry(
