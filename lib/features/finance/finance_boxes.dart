@@ -87,6 +87,9 @@ class FinanceBoxes {
   /// Bank reconciliations and cash counts, JSON text. No typeId.
   static const String reconciliationBox = 'reconciliation_box';
 
+  /// Statement rows that settle a bill or tax, JSON text. No typeId.
+  static const String settlementLinksBox = 'statement_settlements_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -110,6 +113,7 @@ class FinanceBoxes {
     obligationsBox,
     taxBox,
     reconciliationBox,
+    settlementLinksBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -162,6 +166,7 @@ class FinanceBoxes {
     await _open<dynamic>(obligationsBox);
     await _open<dynamic>(taxBox);
     await _open<dynamic>(reconciliationBox);
+    await _open<dynamic>(settlementLinksBox);
     // A person or an account used by a funds entry can only be made inactive.
     OwnersRepository.referenceCheck = FundsRepository.instance.usesPerson;
     AccountsRepository.referenceCheck = FundsRepository.instance.usesAccount;
