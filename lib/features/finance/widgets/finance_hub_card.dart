@@ -21,6 +21,7 @@ import '../screens/stock_and_bills_page.dart';
 import '../screens/tax_payables_page.dart';
 import '../screens/reconciliation_page.dart';
 import '../screens/double_entry_page.dart';
+import '../screens/balance_sheet_page.dart';
 import '../funds_repository.dart';
 import '../models/business_profile.dart';
 import '../screens/funds_page.dart';
@@ -133,6 +134,13 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
               const SizedBox(height: 8),
             ],
             if (ready && BusinessProfileRepository.instance.profile.hasType) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const BalanceSheetPage())),
+                icon: const Icon(Icons.account_balance_wallet_outlined),
+                label: const Text('Balance sheet'),
+              ),
+              const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => const OpeningBalancesPage())),
