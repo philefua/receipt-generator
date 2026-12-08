@@ -17,6 +17,7 @@ import 'models/fund_entry.dart';
 import 'models/stock_count.dart';
 import 'obligations.dart';
 import 'opening_balances.dart';
+import 'opening_carry.dart';
 import 'petty_cash_repository.dart';
 import 'reconciliation.dart';
 import 'report_adapter.dart';
@@ -33,12 +34,20 @@ typedef Position = ({
   List<FundEntry> funds,
 });
 
-/// Reads the registers and works out the position today.
+/// Reads the registers and works out the position today. Every opening
+/// balance is carried forward by [carryForward].
 Position buildPosition(OpeningBalances opening) {
     final today = DateUtils.dateOnly(DateTime.now());
-    final start = opening.date;
-    final data = ReportEngine.generate(
-        ReportAdapter.fromHive(), ReportPeriod.custom(start, today),
+    final start = DateUtils.dateOnly(opening.date);
+    final dayBefore = DateTime(start.year, start.month, start.day - 1);
+    final input = ReportAdapter.fromHive();
+    // Profit since the opening date counts the change from the opening stock.
+    final data = ReportEngine.generate(withOpeningStock(input, opening),
+        ReportPeriod.custom(start, today),
+        generatedAt: DateTime.now());
+    // The registers as they stood when the opening balances were taken.
+    final before = ReportEngine.generate(
+        input, ReportPeriod.custom(dayBefore, dayBefore),
         generatedAt: DateTime.now());
     final warnings = <String>[];
     int open(String k) => opening.kobo[k] ?? 0;
@@ -68,44 +77,69 @@ Position buildPosition(OpeningBalances opening) {
       notYetOwed += job.outstandingMinor;
     }
 
-    // Banks: the book balance on the latest reconciliation of each account.
-    final latest = <String, Map<String, dynamic>>{};
+    final readings = <BankReading>[];
     for (final v in Hive.box<dynamic>(FinanceBoxes.reconciliationBox).values) {
       final m = reconciliationRecord(v as String);
       if (m['voidReason'] != '') continue;
-      final old = latest[m['account']];
-      if (old == null ||
-          (m['date'] as String).compareTo(old['date'] as String) >= 0) {
-        latest[m['account'] as String] = m;
-      }
+      readings.add(BankReading(m['account'] as String,
+          DateTime.parse(m['date'] as String), m['book'] as int));
     }
-    final banks = <String, int>{};
-    for (final a in AccountsRepository.instance.all()) {
-      if (a.id == FundAccount.cashId || !a.active) continue;
-      final m = latest[a.id];
-      if (m == null) {
-        warnings.add('${a.name} has no reconciliation, so it shows as nil.');
-      } else {
-        final d = (m['date'] as String).substring(0, 10);
-        banks['Bank: ${a.name} (books at $d)'] = m['book'] as int;
-      }
-    }
+    final accounts = [
+      for (final a in AccountsRepository.instance.all())
+        if (a.id != FundAccount.cashId) a
+    ];
 
-    final cash = PettyCashRepository.instance.balanceMinor();
-    if (cash == null) warnings.add('The petty cash float could not be read.');
     final counts = Hive.box<StockCount>(FinanceBoxes.stockCountsBox)
         .values
-        .where((c) => !c.date.isAfter(DateTime.now()))
+        .where((c) =>
+            !DateUtils.dateOnly(c.date).isBefore(start) &&
+            !DateUtils.dateOnly(c.date).isAfter(today))
         .toList()
       ..sort((a, b) => a.date.compareTo(b.date));
     final bills = ObligationsRepository.instance.all();
-    int owing(bool prepaid) => bills
+    int owing(bool prepaid, DateTime at) => bills
         .where((o) => (o.kind == Obligation.prepayment) == prepaid)
-        .fold(0, (t, o) => t + o.balanceAt(today));
+        .fold(0, (t, o) => t + o.balanceAt(at));
     final taxes = [
       for (final v in Hive.box<dynamic>(FinanceBoxes.taxBox).values)
         TaxEntry.decode(v as String)
     ];
+
+    final petty = PettyCashRepository.instance;
+    final carried = carryForward(CarryInput(
+      opening: opening,
+      floatNow: petty.balanceMinor(),
+      floatBeforeOpening: petty.balanceMinor(asOf: dayBefore),
+      cashSalesFrom: petty.autoSalesFrom,
+      bankNames: {for (final a in accounts) a.id: a.name},
+      activeBanks: {for (final a in accounts) if (a.active) a.id},
+      reconciliations: readings,
+      latestCount: counts.isEmpty
+          ? null
+          : (
+              date: counts.last.date,
+              value: BalanceMath.toMinor(counts.last.value)
+            ),
+      receivablesAtOpening: before.receivables.totalMinor,
+      receivablesNow: data.receivables.totalMinor - notYetOwed,
+      fixedAtOpening: data.fixedAssets.rows
+          .where((r) => r.purchaseDate.isBefore(start))
+          .fold(0, (t, r) => t + r.costMinor - r.accumulatedAtStartMinor),
+      fixedNow: data.fixedAssets.carryingMinor,
+      payablesAtOpening: owing(false, dayBefore),
+      payablesNow: owing(false, today),
+      loansAtOpening: data.loans.balanceAtStartMinor,
+      loansNow: data.loans.balanceAtEndMinor,
+      inKindSinceOpening: fund(FundKind.nonCashAsset),
+      noCashAdditionsSinceOpening: data.fixedAssets.additions
+          .where((a) => a.isOpeningBalance)
+          .fold(0, (t, a) => t + a.costMinor),
+      prepaymentsAtOpening: owing(true, dayBefore),
+      taxPayableAtOpening: TaxEntry.taxes
+          .fold(0, (t, x) => t + TaxEntry.payable(taxes, x, dayBefore)),
+    ));
+    warnings.addAll(carried.warnings);
+
     // Charges that profit and loss does not already include.
     final taxCharges = taxes
         .where((t) =>
@@ -114,9 +148,6 @@ Position buildPosition(OpeningBalances opening) {
             t.tax != 'Pension' &&
             !t.date.isBefore(start))
         .fold(0, (s, t) => s + t.amount);
-    if (fund(FundKind.nonCashAsset) > 0) {
-      warnings.add('Check assets contributed in kind: counted as capital.');
-    }
     final company = BusinessProfileRepository.instance.profile.type ==
         BusinessType.limited;
     final openingCapital = opening.kobo.entries
@@ -124,21 +155,15 @@ Position buildPosition(OpeningBalances opening) {
         .fold(0, (t, e) => t + e.value);
 
     final sheet = BalanceSheet({
-      'Cash (petty cash)': cash ?? 0,
-      ...banks,
-      'Stock (latest count)':
-          counts.isEmpty ? 0 : BalanceMath.toMinor(counts.last.value),
-      'Receivables': data.receivables.totalMinor - notYetOwed,
-      'Prepayments': owing(true),
-      'Fixed assets': data.fixedAssets.carryingMinor,
+      ...carried.assets,
+      'Prepayments': owing(true, today),
       'Due from directors': fund(FundKind.directorAdvance) -
           fund(FundKind.advanceReturned),
     }, {
       'Customer deposits': deposits,
-      'Suppliers and accruals': owing(false),
+      ...carried.liabilities,
       for (final t in TaxEntry.taxes)
         '$t payable': TaxEntry.payable(taxes, t, today),
-      'Loans': data.loans.balanceAtEndMinor,
       'Outside grants': fund(FundKind.outsideGrant),
       'Funds awaiting classification': fund(FundKind.undecided),
     }, {
