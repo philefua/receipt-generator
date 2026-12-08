@@ -1,6 +1,7 @@
 import 'package:hive/hive.dart';
 
 import '../../models/receipt.dart';
+import 'accrual_report.dart';
 import 'asset_repository.dart';
 import 'balance_math.dart';
 import 'balance_repository.dart';
@@ -170,6 +171,7 @@ class ReportAdapter {
       receipts: reportReceipts,
       expenses: [
         for (final e in expenses) _expense(e, expenseCategoryNames),
+        ...storedAccrualEntries(DateTime.now()),
       ],
       writeoffs: [
         for (final l in activeWriteoffs)

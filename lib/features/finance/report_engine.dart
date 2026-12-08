@@ -236,7 +236,7 @@ class _Builder {
     }
 
     for (final x in input.expenses) {
-      if (x.voided || !_in(x.date, from, to)) continue;
+      if (x.voided || x.nonCash || !_in(x.date, from, to)) continue;
       if (x.group == 'direct' || x.group == 'operating') {
         c.expensesPaid += x.amountMinor;
       } else if (x.categoryId == ReportEngine.drawingsCategoryId) {
@@ -854,7 +854,7 @@ class _Builder {
       ],
       cashExpenses: [
         for (final x in input.expenses)
-          if (drawsOnPettyCash(x.paidFrom))
+          if (!x.cashOnly && !x.nonCash && drawsOnPettyCash(x.paidFrom))
             FloatEntry(date: x.date, amountMinor: x.amountMinor, voided: x.voided),
       ],
       otherCashIn: floatEntriesSince(input.pettyCashAutoFrom, [
@@ -1054,7 +1054,7 @@ class _Builder {
   ExpensesSection _buildExpenses() {
     final inPeriod = [
       for (final x in input.expenses)
-        if (_in(x.date, period.from, period.to)) x,
+        if (!x.cashOnly && _in(x.date, period.from, period.to)) x,
     ]..sort((a, b) {
         final d = a.date.compareTo(b.date);
         return d != 0 ? d : a.id.compareTo(b.id);

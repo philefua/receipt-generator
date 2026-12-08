@@ -89,7 +89,12 @@ class ReportExpense {
   final bool voided;
   final String? voidReason;
 
+  /// A cost with no payment yet, or a payment that is not a new cost.
+  final bool nonCash, cashOnly;
+
   const ReportExpense({
+    this.nonCash = false,
+    this.cashOnly = false,
     required this.id,
     required this.date,
     required this.categoryId,
