@@ -10,6 +10,12 @@ class Obligation {
   static const prepayment = 'prepayment';
 
   final String id, kind, name, voidReason;
+  /// Expense category id, or [stockCategory] / [assetCategory].
+  final String category;
+  static const stockCategory = 'stock', assetCategory = 'asset';
+
+  /// Account for each payment, in order. A prepayment has one: its purchase.
+  final List<String> paidFrom;
   final DateTime date;
   final int amount, months;
   final List<({DateTime date, int amount})> payments;
@@ -22,6 +28,8 @@ class Obligation {
       required this.amount,
       this.months = 0,
       this.payments = const [],
+      this.category = '',
+      this.paidFrom = const [],
       this.voidReason = ''});
 
   /// Bills and accruals: still unpaid. Prepayments: not yet used up, spread
@@ -37,9 +45,27 @@ class Obligation {
         .fold(amount, (t, p) => t - p.amount);
   }
 
+  /// Cost belonging in profit and loss between [from] and [to]. Stock and
+  /// assets are not expenses. Paying a bill adds nothing here.
+  int expenseBetween(DateTime from, DateTime to) {
+    if (voidReason.isNotEmpty ||
+        category == stockCategory ||
+        category == assetCategory) {
+      return 0;
+    }
+    if (kind != prepayment) {
+      return date.isBefore(from) || date.isAfter(to) ? 0 : amount;
+    }
+    int used(DateTime at) =>
+        date.isAfter(at) ? 0 : amount - balanceAt(at);
+    return used(to) - used(DateTime(from.year, from.month, from.day - 1));
+  }
+
   Obligation copy(
           {List<({DateTime date, int amount})>? payments,
-          String? voidReason}) =>
+          String? voidReason,
+          String? category,
+          List<String>? paidFrom}) =>
       Obligation(
           id: id,
           kind: kind,
@@ -48,6 +74,8 @@ class Obligation {
           amount: amount,
           months: months,
           payments: payments ?? this.payments,
+          category: category ?? this.category,
+          paidFrom: paidFrom ?? this.paidFrom,
           voidReason: voidReason ?? this.voidReason);
 
   String encode() => jsonEncode({
@@ -61,6 +89,8 @@ class Obligation {
           for (final p in payments) [p.date.toIso8601String(), p.amount]
         ],
         'voidReason': voidReason,
+        'category': category,
+        'paidFrom': paidFrom,
       });
 
   static Obligation decode(String text) {
@@ -76,7 +106,9 @@ class Obligation {
           for (final p in m['payments'] as List)
             (date: DateTime.parse(p[0] as String), amount: p[1] as int)
         ],
-        voidReason: m['voidReason'] as String);
+        voidReason: m['voidReason'] as String,
+        category: m['category'] as String? ?? '',
+        paidFrom: List<String>.from(m['paidFrom'] as List? ?? const []));
   }
 }
 
@@ -100,15 +132,28 @@ class ObligationsRepository {
     return null;
   }
 
-  Future<String?> pay(Obligation o, DateTime date, int amount) async {
+  Future<void> setCategory(Obligation o, String category) =>
+      _box.put(o.id, o.copy(category: category).encode());
+
+  Future<String?> pay(Obligation o, DateTime date, int amount,
+      {String from = ''}) async {
     final left = o.payments.fold(o.amount, (t, p) => t - p.amount);
     if (o.voidReason.isNotEmpty || o.kind == Obligation.prepayment) {
       return 'This record cannot be paid.';
     }
     if (amount <= 0 || amount > left) return 'Enter up to the amount unpaid.';
     if (date.isBefore(o.date)) return 'The payment is dated before the bill.';
-    await _box.put(o.id,
-        o.copy(payments: [...o.payments, (date: date, amount: amount)]).encode());
+    // Payments saved before accounts were asked for get a blank account.
+    final froms = [
+      for (var i = 0; i < o.payments.length; i++)
+        i < o.paidFrom.length ? o.paidFrom[i] : '',
+      from,
+    ];
+    await _box.put(
+        o.id,
+        o.copy(
+            payments: [...o.payments, (date: date, amount: amount)],
+            paidFrom: froms).encode());
     return null;
   }
 

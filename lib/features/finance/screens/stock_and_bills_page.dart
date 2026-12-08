@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 
 import '../finance_boxes.dart';
+import '../finance_repository.dart';
+import '../models/expense_category.dart';
+import 'pick_dialog.dart';
 import '../models/stock_count.dart';
 import '../obligations.dart';
 import '../opening_balances.dart';
@@ -105,7 +108,18 @@ class _StockAndBillsPageState extends State<StockAndBillsPage> {
               createdAt: now));
       return done(null);
     }
+    if (!mounted) return;
+    final category = await pickCategory();
+    if (category == null || !mounted) return;
+    var from = '';
+    if (prepaid) {
+      final picked = await pickAccount(context);
+      if (picked == null) return;
+      from = picked;
+    }
     done(await repo.add(Obligation(
+        category: category,
+        paidFrom: prepaid ? [from] : const [],
         id: '${now.microsecondsSinceEpoch}',
         kind: kind,
         name: v[0].trim(),
@@ -114,14 +128,34 @@ class _StockAndBillsPageState extends State<StockAndBillsPage> {
         months: prepaid ? int.tryParse(v[2].trim()) ?? 0 : 0)));
   }
 
+  Future<String?> pickCategory() => pickOne(context, 'What is it for?', {
+        Obligation.stockCategory: 'Stock bought (not an expense yet)',
+        Obligation.assetCategory: 'Equipment or other asset',
+        for (final g in [
+          ExpenseCategory.groupDirect,
+          ExpenseCategory.groupOperating
+        ])
+          for (final c in FinanceRepository.instance
+              .expenseCategories(g, includeArchived: false))
+            c.id: c.name,
+      });
+
   Future<void> act(Obligation o, String action) async {
+    if (action == 'category') {
+      final c = await pickCategory();
+      if (c != null) await repo.setCategory(o, c);
+      return done(null);
+    }
     final paying = action == 'pay';
     final r = await ask(paying ? 'Record payment' : 'Void',
         [paying ? 'Amount paid' : 'Reason']);
     if (r == null) return;
-    done(paying
-        ? await repo.pay(o, r.$2, OpeningBalances.parse(r.$1[0]) ?? 0)
-        : await repo.voidIt(o, r.$1[0]));
+    if (!paying) return done(await repo.voidIt(o, r.$1[0]));
+    if (!mounted) return;
+    final from = await pickAccount(context);
+    if (from == null) return;
+    done(await repo.pay(o, r.$2, OpeningBalances.parse(r.$1[0]) ?? 0,
+        from: from));
   }
 
   @override
@@ -152,7 +186,8 @@ class _StockAndBillsPageState extends State<StockAndBillsPage> {
               title: Text('${o.name} · ${kinds[o.kind]}'),
               subtitle: Text(o.voidReason.isNotEmpty
                   ? 'Voided: ${o.voidReason}'
-                  : '${day(o.date)} · ${money(o.amount)} · '
+                  : '${o.category.isEmpty ? 'NO CATEGORY · ' : ''}'
+                      '${day(o.date)} · ${money(o.amount)} · '
                       'Balance ${money(o.balanceAt(today))}'),
               trailing: o.voidReason.isNotEmpty
                   ? null
@@ -162,6 +197,8 @@ class _StockAndBillsPageState extends State<StockAndBillsPage> {
                         if (o.kind != Obligation.prepayment)
                           const PopupMenuItem(
                               value: 'pay', child: Text('Record payment')),
+                        const PopupMenuItem(
+                            value: 'category', child: Text('Set category')),
                         const PopupMenuItem(
                             value: 'void', child: Text('Void')),
                       ],

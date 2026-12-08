@@ -4,6 +4,7 @@ import 'package:hive/hive.dart';
 import '../finance_boxes.dart';
 import '../opening_balances.dart';
 import '../tax_payables.dart';
+import 'pick_dialog.dart';
 
 class TaxPayablesPage extends StatefulWidget {
   const TaxPayablesPage({super.key});
@@ -78,11 +79,18 @@ class _TaxPayablesPageState extends State<TaxPayablesPage> {
     if (ok != true || !mounted) return;
     final amount = OpeningBalances.parse(amountText) ?? 0;
     if (amount <= 0) return say('Enter an amount above zero.');
+    var from = '';
+    if (remittance) {
+      final picked = await pickAccount(context);
+      if (picked == null) return;
+      from = picked;
+    }
     final id = '${DateTime.now().microsecondsSinceEpoch}';
     await box.put(
         id,
         TaxEntry(
                 id: id,
+                paidFrom: from,
                 tax: tax,
                 remittance: remittance,
                 date: date,
