@@ -15,6 +15,11 @@ import '../screens/business_type_page.dart';
 import '../business_profile_repository.dart';
 import '../accounts_repository.dart';
 import '../screens/accounts_page.dart';
+import '../screens/opening_balances_page.dart';
+import '../screens/customer_balances_page.dart';
+import '../screens/stock_and_bills_page.dart';
+import '../screens/tax_payables_page.dart';
+import '../screens/reconciliation_page.dart';
 import '../funds_repository.dart';
 import '../models/business_profile.dart';
 import '../screens/funds_page.dart';
@@ -78,6 +83,51 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
                 },
                 icon: const Icon(Icons.account_balance_outlined),
                 label: const Text('Accounts (cash and banks)'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const CustomerBalancesPage())),
+                icon: const Icon(Icons.local_shipping_outlined),
+                label: const Text('Customer deposits and receivables'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const StockAndBillsPage())),
+                icon: const Icon(Icons.inventory_2_outlined),
+                label: const Text('Stock, bills and prepayments'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const TaxPayablesPage())),
+                icon: const Icon(Icons.receipt_long_outlined),
+                label: const Text('Tax and pension payables'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const ReconciliationPage())),
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('Bank reconciliation and cash count'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready && BusinessProfileRepository.instance.profile.hasType) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const OpeningBalancesPage())),
+                icon: const Icon(Icons.balance_outlined),
+                label: const Text('Opening balances'),
               ),
               const SizedBox(height: 8),
             ],

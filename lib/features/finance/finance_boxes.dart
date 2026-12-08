@@ -72,6 +72,21 @@ class FinanceBoxes {
   /// no typeId.
   static const String fundsBox = 'owner_funds_box';
 
+  /// Opening balances (draft, confirmed and voided), JSON text. No typeId.
+  static const String openingBalancesBox = 'opening_balances_box';
+
+  /// Jobs not yet delivered, by receipt code, JSON text. No typeId.
+  static const String jobDeliveryBox = 'job_delivery_box';
+
+  /// Supplier credit, accruals and prepayments, JSON text. No typeId.
+  static const String obligationsBox = 'obligations_box';
+
+  /// Tax and pension charges and remittances, JSON text. No typeId.
+  static const String taxBox = 'tax_payables_box';
+
+  /// Bank reconciliations and cash counts, JSON text. No typeId.
+  static const String reconciliationBox = 'reconciliation_box';
+
   /// Every finance box, for backup and restore. Add new boxes here.
   static const List<String> allBoxNames = [
     settingsBox,
@@ -90,6 +105,11 @@ class FinanceBoxes {
     ownersBox,
     accountsBox,
     fundsBox,
+    openingBalancesBox,
+    jobDeliveryBox,
+    obligationsBox,
+    taxBox,
+    reconciliationBox,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -137,6 +157,11 @@ class FinanceBoxes {
     await _open<dynamic>(ownersBox);
     await _open<dynamic>(accountsBox);
     await _open<dynamic>(fundsBox);
+    await _open<dynamic>(openingBalancesBox);
+    await _open<dynamic>(jobDeliveryBox);
+    await _open<dynamic>(obligationsBox);
+    await _open<dynamic>(taxBox);
+    await _open<dynamic>(reconciliationBox);
     // A person or an account used by a funds entry can only be made inactive.
     OwnersRepository.referenceCheck = FundsRepository.instance.usesPerson;
     AccountsRepository.referenceCheck = FundsRepository.instance.usesAccount;
