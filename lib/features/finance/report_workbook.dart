@@ -48,6 +48,7 @@ class ReportWorkbook {
     String phone = '',
     String taxId = '',
     String currencySymbol = '',
+    Map<String, Map<String, int>> statements = const {},
   }) {
     final b = _Builder(
       d,
@@ -57,6 +58,7 @@ class ReportWorkbook {
       taxId: taxId,
       currencySymbol: currencySymbol,
     );
+    b.statements = statements;
     return b.build();
   }
 }
@@ -261,6 +263,7 @@ class _Refs {
 
 class _Builder {
   final ReportData d;
+  Map<String, Map<String, int>> statements = const {};
   final String businessName;
   final String address;
   final String phone;
@@ -339,6 +342,17 @@ class _Builder {
     }
     _notes(sheets[ReportWorkbook.sNotes]!);
     _summary(sheets[ReportWorkbook.sSummary]!);
+
+    for (final sheet in statements.entries) {
+      final target = excel[sheet.key];
+      target.appendRow([TextCellValue('From opening balances to today')]);
+      for (final e in sheet.value.entries) {
+        target.appendRow(
+            [TextCellValue(e.key), DoubleCellValue(e.value / 100)]);
+      }
+      target.setColumnWidth(0, 50);
+      target.setColumnWidth(1, 18);
+    }
 
     final bytes = excel.encode();
     if (bytes == null) {

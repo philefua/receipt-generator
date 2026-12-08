@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../statement_figures.dart';
 import '../../../state/app_state_controller.dart';
 import '../backup_service.dart';
 import '../finance_repository.dart';
@@ -207,6 +208,7 @@ class _ManagerReportsPageState extends State<ManagerReportsPage> {
         phone: settings.phone,
         taxId: _taxId,
         currencySymbol: settings.currencySymbol,
+        statements: statementSheets(data.to),
       );
       // Same simple style as the history export's file name (no hyphens).
       final fileName = ReportWorkbook.fileName(data).replaceAll('-', '');
