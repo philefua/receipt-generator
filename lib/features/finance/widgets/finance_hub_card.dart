@@ -20,6 +20,7 @@ import '../screens/customer_balances_page.dart';
 import '../screens/stock_and_bills_page.dart';
 import '../screens/tax_payables_page.dart';
 import '../screens/reconciliation_page.dart';
+import '../screens/double_entry_page.dart';
 import '../funds_repository.dart';
 import '../models/business_profile.dart';
 import '../screens/funds_page.dart';
@@ -119,6 +120,15 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
                     builder: (_) => const ReconciliationPage())),
                 icon: const Icon(Icons.fact_check_outlined),
                 label: const Text('Bank reconciliation and cash count'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (ready) ...[
+              OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const DoubleEntryPage())),
+                icon: const Icon(Icons.content_copy_outlined),
+                label: const Text('Review double entries'),
               ),
               const SizedBox(height: 8),
             ],
