@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../accounts_repository.dart';
+import '../cash_settlements.dart';
 import '../models/fund_account.dart';
 
 /// A list to choose one key from. Null when dismissed.
@@ -22,7 +23,7 @@ Future<String?> pickOne(
 
 Future<String?> pickAccount(BuildContext context) =>
     pickOne(context, 'Paid from', {
-      FundAccount.cashId: 'Cash',
+      floatCash: 'Cash (petty cash)',
       for (final a in AccountsRepository.instance.all())
         if (a.active && a.id != FundAccount.cashId) a.id: a.name,
     });

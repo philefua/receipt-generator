@@ -4,6 +4,7 @@ import '../../models/receipt.dart';
 import 'asset_repository.dart';
 import 'balance_math.dart';
 import 'balance_repository.dart';
+import 'cash_settlements.dart';
 import 'finance_boxes.dart';
 import 'finance_repository.dart';
 import 'fund_math.dart' show fundFloatEntries;
@@ -231,7 +232,10 @@ class ReportAdapter {
       ],
       pettyCashAutoFrom: pettyCashAutoFrom,
       fundCashIn: fundFloatEntries(fundEntries, moneyIn: true),
-      fundCashOut: fundFloatEntries(fundEntries, moneyIn: false),
+      fundCashOut: [
+        ...fundFloatEntries(fundEntries, moneyIn: false),
+        ...cashSettlementEntries(),
+      ],
       repayments: [
         for (final t in repayments)
           ReportRepayment(

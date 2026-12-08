@@ -2,6 +2,7 @@ import 'package:hive/hive.dart';
 
 import '../../models/receipt.dart';
 import 'balance_repository.dart';
+import 'cash_settlements.dart';
 import 'expense_repository.dart';
 import 'expense_totals.dart';
 import 'finance_boxes.dart';
@@ -613,6 +614,7 @@ class PettyCashRepository {
       ]),
       otherCashOut: floatEntriesSince(autoSalesFrom, [
         ..._cashAssetsAndRepayments(),
+        ...cashSettlementEntries(),
         ...fundFloatEntries(fundEntries, moneyIn: false),
       ]),
       cashExpenses: [
