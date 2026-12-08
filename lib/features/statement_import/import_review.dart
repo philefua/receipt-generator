@@ -137,6 +137,25 @@ class ReviewRow {
   /// A split that includes a loan repayment.
   bool get isLoanRepayment => split?.hasLoan ?? false;
 
+  /// This row already paid a bill or tax, so it must not post again.
+  ReviewRow asSettled() => ReviewRow(
+        id: id,
+        type: type,
+        date: date,
+        title: title,
+        subtitle: subtitle,
+        bankText: bankText,
+        amount: amount,
+        sourceRow: sourceRow,
+        payee: payee,
+        categoryId: categoryId,
+        selected: false,
+        skipLabel: 'Paid a bill or tax',
+        ownerTransfer: ownerTransfer,
+        txnIndexes: txnIndexes,
+        alreadyPosted: true,
+      );
+
   ReviewRow withFlag(String reason, {bool block = false}) => ReviewRow(
         id: id,
         type: type,

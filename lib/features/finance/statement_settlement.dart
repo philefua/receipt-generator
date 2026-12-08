@@ -18,7 +18,9 @@ class StatementSettlements {
   Box<dynamic> get _bills => Hive.box<dynamic>(FinanceBoxes.obligationsBox);
   Box<dynamic> get _tax => Hive.box<dynamic>(FinanceBoxes.taxBox);
 
-  bool isPosted(String rowKey) => _links.get(rowKey) != null;
+  bool isPosted(String rowKey) =>
+      Hive.isBoxOpen(FinanceBoxes.settlementLinksBox) &&
+      _links.get(rowKey) != null;
 
   Obligation? _bill(String id) {
     final v = _bills.get(id);

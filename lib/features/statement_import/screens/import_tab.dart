@@ -27,6 +27,7 @@ import '../statement_loader.dart';
 import '../statement_parser.dart';
 import '../statement_validator.dart';
 import 'import_settings_page.dart';
+import 'settle_row.dart';
 
 /// The Import tab of the Manager Expenses page.
 ///
@@ -1382,6 +1383,7 @@ class _StatementImportTabState extends State<StatementImportTab>
         ),
       ),
       onTap: () => _openRow(r, fmt, dayFmt),
+      onLongPress: () => settleRow(context, _c, r),
     );
   }
 

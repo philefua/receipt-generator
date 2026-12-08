@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../finance/accounts_repository.dart';
@@ -7,6 +10,7 @@ import '../finance/loan_repository.dart';
 import '../finance/owners_repository.dart';
 import '../finance/petty_cash_math.dart';
 import '../finance/petty_cash_repository.dart';
+import '../finance/statement_settlement.dart';
 import 'bank_profile.dart';
 import 'import_batch.dart';
 import 'import_ledger.dart';
@@ -652,8 +656,31 @@ class ImportReviewController extends ChangeNotifier {
       cashDepositIndexes: _cashDepositIndexes,
       ownerClasses: _ownerClasses,
     );
+    _review = ReviewBuild([
+      for (final r in _review.rows)
+        StatementSettlements.instance.isPosted(settlementKey(r))
+            ? r.asSettled()
+            : r,
+    ], _review.leftOut);
     _notify();
   }
+
+  /// Identifies a row across reopenings. Identical lines are numbered.
+  String settlementKey(ReviewRow row) {
+    String base(ReviewRow r) => '$_accountKey|${r.date.toIso8601String()}|'
+        '${(r.amount * 100).round()}|${r.bankText ?? r.title}';
+    final key = base(row);
+    var n = 0;
+    for (final r in _review.rows) {
+      if (r.id == row.id) break;
+      if (base(r) == key) n++;
+    }
+    // Hive keys are limited in length, so the text is hashed.
+    return sha256.convert(utf8.encode('$key|$n')).toString();
+  }
+
+  /// Redraws after a row is settled or the settlement is undone.
+  void refreshSettlements() => _recompute();
 
   // ---------------------------------------------------------------------
   // Review actions
