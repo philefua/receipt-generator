@@ -99,6 +99,23 @@ void main() {
       expect(m.single.amount, -500);
     });
 
+    test('a bill payment line is left to the bills register', () {
+      final m = bankMoves(
+          input: ReportInput(expenses: [
+            ReportExpense(
+                id: 'paid:b1:0',
+                date: DateTime(2026, 11, 10),
+                categoryId: '',
+                categoryName: 'Supplier',
+                group: 'operating',
+                amountMinor: 500,
+                paidFrom: 'Providus',
+                cashOnly: true),
+          ]),
+          resolver: resolver);
+      expect(m, isEmpty);
+    });
+
     test('owner money moves its bank, but loans are left to the register', () {
       final m = bankMoves(
           input: const ReportInput(),

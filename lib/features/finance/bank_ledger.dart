@@ -81,7 +81,8 @@ List<BankMove> bankMoves({
         r.isBalancePayment ? r.totalMinor : r.depositMinor);
   }
   for (final x in input.expenses) {
-    if (x.voided || x.nonCash) continue;
+    // Bill and tax payments are read from their registers below.
+    if (x.voided || x.nonCash || x.cashOnly) continue;
     add(x.date, x.paidFrom, -x.amountMinor);
   }
   for (final a in input.assets) {

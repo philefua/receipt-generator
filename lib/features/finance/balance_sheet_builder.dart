@@ -187,8 +187,21 @@ Position buildPosition(OpeningBalances opening) {
             !DateUtils.dateOnly(x.date).isBefore(start) &&
             !DateUtils.dateOnly(x.date).isAfter(today))
         .fold(0, (t, x) => t + x.amountMinor);
-    if (data.cashflow.taxesRemittedMinor != 0) {
-      warnings.add('${carryMoney(data.cashflow.taxesRemittedMinor)} of '
+    // Tax paid through Tax payables is already off the liability, so only
+    // expenses typed in as "Not in P&L" are warned about.
+    final notInPnl = input.expenses
+        .where((x) =>
+            !x.voided &&
+            !x.nonCash &&
+            !x.cashOnly &&
+            x.group != 'direct' &&
+            x.group != 'operating' &&
+            x.categoryId != ReportEngine.drawingsCategoryId &&
+            !DateUtils.dateOnly(x.date).isBefore(start) &&
+            !DateUtils.dateOnly(x.date).isAfter(today))
+        .fold(0, (t, x) => t + x.amountMinor);
+    if (notInPnl != 0) {
+      warnings.add('${carryMoney(notInPnl)} of '
           '"Not in P&L" expenses since the opening date reduce cash and '
           'nothing else. Record tax paid in Tax payables instead.');
     }
@@ -246,24 +259,6 @@ Position buildPosition(OpeningBalances opening) {
         FundKind.directorAdvance,
         start,
         today);
-    bool inRange(DateTime d) =>
-        !DateUtils.dateOnly(d).isBefore(start) &&
-        !DateUtils.dateOnly(d).isAfter(today);
-    final billsAndTaxPaid = bills
-            .where((o) => o.voidReason.isEmpty)
-            .fold<int>(
-                0,
-                (t, o) =>
-                    t +
-                    (o.kind == Obligation.prepayment
-                        ? (inRange(o.date) ? o.amount : 0)
-                        : o.payments
-                            .where((p) => inRange(p.date))
-                            .fold<int>(0, (u, p) => u + p.amount))) +
-        taxes
-            .where((x) =>
-                x.remittance && x.voidReason.isEmpty && inRange(x.date))
-            .fold<int>(0, (t, x) => t + x.amount);
     bool isCashOrBank(String k) => k == 'Cash' || k.startsWith('Bank');
     final c = data.cashflow;
     final flow = cashFlow(
@@ -272,7 +267,6 @@ Position buildPosition(OpeningBalances opening) {
       financing: c.netFinancingMinor,
       fund: (kind) => fundTotal(unlinked, kind, start, today),
       linkedAdvances: linkedAdvances,
-      billsAndTaxPaid: billsAndTaxPaid,
       notClassified: c.netUnclassifiedMinor,
       cashAtOpening: opening.kobo.entries
           .where((e) =>

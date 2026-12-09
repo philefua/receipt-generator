@@ -35,17 +35,16 @@ void main() {
     expect(flow['Net change in cash'], -30000);
   });
 
-  test('bills and tax paid come off operating; "Other" shows on its own', () {
+  test('petty cash "Other" shows on its own', () {
     final flow = cashFlow(
         operating: 10000,
         investing: 0,
         financing: 0,
         fund: (_) => 0,
-        billsAndTaxPaid: 4000,
         notClassified: -500);
-    expect(flow['Operating activities'], 6000);
+    expect(flow['Operating activities'], 10000);
     expect(flow['Petty cash "Other", not yet classified'], -500);
-    expect(flow['Net change in cash'], 5500);
+    expect(flow['Net change in cash'], 9500);
   });
 
   test('the change in cash and banks is checked against the records', () {
