@@ -251,7 +251,7 @@ Position buildPosition(OpeningBalances opening) {
         !DateUtils.dateOnly(d).isAfter(today);
     final billsAndTaxPaid = bills
             .where((o) => o.voidReason.isEmpty)
-            .fold(
+            .fold<int>(
                 0,
                 (t, o) =>
                     t +
@@ -259,11 +259,11 @@ Position buildPosition(OpeningBalances opening) {
                         ? (inRange(o.date) ? o.amount : 0)
                         : o.payments
                             .where((p) => inRange(p.date))
-                            .fold(0, (u, p) => u + p.amount))) +
+                            .fold<int>(0, (u, p) => u + p.amount))) +
         taxes
             .where((x) =>
                 x.remittance && x.voidReason.isEmpty && inRange(x.date))
-            .fold(0, (t, x) => t + x.amount);
+            .fold<int>(0, (t, x) => t + x.amount);
     bool isCashOrBank(String k) => k == 'Cash' || k.startsWith('Bank');
     final c = data.cashflow;
     final flow = cashFlow(
@@ -278,10 +278,10 @@ Position buildPosition(OpeningBalances opening) {
           .where((e) =>
               e.key == OpeningBalances.cash ||
               e.key.startsWith(OpeningBalances.bankPrefix))
-          .fold(0, (t, e) => t + e.value),
+          .fold<int>(0, (t, e) => t + e.value),
       cashToday: carried.assets.entries
           .where((e) => isCashOrBank(e.key))
-          .fold(0, (t, e) => t + e.value),
+          .fold<int>(0, (t, e) => t + e.value),
     );
 
   return (
