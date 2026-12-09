@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:receipt_generator/features/finance/balance_sheet.dart';
+import 'package:receipt_generator/features/finance/bank_ledger.dart';
 import 'package:receipt_generator/features/finance/opening_balances.dart';
 import 'package:receipt_generator/features/finance/opening_carry.dart';
 import 'package:receipt_generator/features/finance/report_inputs.dart';
@@ -26,6 +27,7 @@ void main() {
           int? floatBefore = 0,
           DateTime? salesFrom,
           List<BankReading> recs = const [],
+          List<BankMove> moves = const [],
           ({DateTime date, int value})? count,
           int receivablesAtOpening = 0,
           int receivablesNow = 0,
@@ -46,6 +48,7 @@ void main() {
         cashSalesFrom: salesFrom ?? date,
         bankNames: const {'b1': 'Providus', 'b2': 'PalmPay'},
         activeBanks: const {'b1'},
+        bankMoves: moves,
         reconciliations: recs,
         latestCount: count,
         receivablesAtOpening: receivablesAtOpening,
@@ -74,7 +77,7 @@ void main() {
   test('every opening asset and liability reaches the sheet', () {
     final c = carryForward(input(full));
     expect(c.assets['Cash'], 10000000);
-    expect(c.assets['Bank: Providus (opening balance)'], 5000000);
+    expect(c.assets['Bank: Providus'], 5000000);
     expect(c.assets['Stock (opening balance)'], 3000000);
     expect(c.assets['Receivables from before the app'], 2000000);
     expect(c.assets['Fixed assets not in the register'], 20000000);
@@ -116,35 +119,65 @@ void main() {
   });
 
   group('banks', () {
-    test('a reconciliation since opening replaces the opening balance', () {
-      final c = carryForward(input(full, recs: [
-        BankReading('b1', DateTime(2026, 11, 10), 7000000),
-        BankReading('b1', DateTime(2026, 11, 30), 8000000),
+    test('money in and out since opening moves the bank balance', () {
+      final c = carryForward(input(full, moves: [
+        BankMove(DateTime(2026, 10, 30), 'b1', 'Transfer', 999900),
+        BankMove(DateTime(2026, 11, 3), 'b1', 'Transfer', 300000),
+        BankMove(DateTime(2026, 11, 4), 'b1', 'Providus', -25000000),
       ]));
-      expect(c.assets['Bank: Providus (books at 2026-11-30)'], 8000000);
-      expect(c.assets.containsKey('Bank: Providus (opening balance)'), isFalse);
+      // The move before the opening date is already in the opening balance.
+      expect(c.assets['Bank: Providus'], 5000000 + 300000 - 25000000);
+      expect(c.warnings.any((w) => w.contains('Providus is below nil')),
+          isTrue);
+    });
+
+    test('a reconciliation that agrees gives no warning', () {
+      final c = carryForward(input(full, moves: [
+        BankMove(DateTime(2026, 11, 3), 'b1', 'Transfer', 300000),
+        BankMove(DateTime(2026, 12, 3), 'b1', 'Transfer', 100000),
+      ], recs: [
+        BankReading('b1', DateTime(2026, 11, 30), 5300000),
+      ]));
+      expect(c.assets['Bank: Providus'], 5400000);
+      expect(c.warnings.where((w) => w.contains('reconciliation')), isEmpty);
+    });
+
+    test('a reconciliation that disagrees is reported, not used', () {
+      final c = carryForward(input(full,
+          recs: [BankReading('b1', DateTime(2026, 11, 30), 5100000)]));
+      expect(c.assets['Bank: Providus'], 5000000);
+      expect(c.warnings.any((w) => w.contains('1,000.00 apart')), isTrue);
     });
 
     test('a reconciliation before the opening date is ignored', () {
       final c = carryForward(input(full,
           recs: [BankReading('b1', DateTime(2026, 10, 31), 9900000)]));
-      expect(c.assets['Bank: Providus (opening balance)'], 5000000);
-      expect(c.warnings.any((w) => w.contains('Providus has no reconciliation')),
-          isTrue);
+      expect(c.warnings.where((w) => w.contains('reconciliation')), isEmpty);
     });
 
-    test('an account with nothing at all shows nil and warns', () {
-      final o = OpeningBalances(date, {'cash': 100, 'capital': 100});
-      final c = carryForward(input(o));
-      expect(c.assets.keys.where((k) => k.startsWith('Bank:')), isEmpty);
-      expect(c.warnings.any((w) => w.contains('no opening balance')), isTrue);
+    test('money with no bank chosen shows as its own line and warns', () {
+      final c = carryForward(input(full, moves: [
+        BankMove(DateTime(2026, 11, 3), '', 'POS', 450000),
+        BankMove(DateTime(2026, 11, 4), '', 'POS', 50000),
+      ]));
+      expect(c.assets['Bank not chosen: POS'], 500000);
+      expect(c.warnings.any((w) => w.contains('"POS"')), isTrue);
     });
 
     test('an inactive account with an opening balance still shows', () {
       final o = OpeningBalances(
           date, {'cash': 100, 'bank:b2': 500, 'capital': 600});
       final c = carryForward(input(o));
-      expect(c.assets['Bank: PalmPay (opening balance)'], 500);
+      expect(c.assets['Bank: PalmPay'], 500);
+    });
+
+    test('the sheet still balances once bank money moves', () {
+      // A 2,500.00 advance to a director paid from the bank.
+      final c = carryForward(input(full, moves: [
+        BankMove(DateTime(2026, 11, 4), 'b1', 'b1', -250000),
+      ]));
+      final assets = {...c.assets, 'Due from directors': 250000};
+      expect(BalanceSheet(assets, c.liabilities, equity).difference, 0);
     });
   });
 

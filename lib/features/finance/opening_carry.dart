@@ -1,3 +1,4 @@
+import 'bank_ledger.dart';
 import 'opening_balances.dart';
 import 'report_inputs.dart';
 
@@ -32,6 +33,13 @@ class CarryInput {
   /// Every account other than Cash, by id, and the ids still active.
   final Map<String, String> bankNames;
   final Set<String> activeBanks;
+
+  /// Money through the banks, from [bankMoves]. Moves dated before the opening
+  /// date are left out here.
+  final List<BankMove> bankMoves;
+
+  /// Saved bank reconciliations. They check the bank figures; they do not
+  /// replace them.
   final List<BankReading> reconciliations;
 
   /// The latest stock count dated on or after the opening date, up to today.
@@ -58,6 +66,7 @@ class CarryInput {
     this.cashSalesFrom,
     this.bankNames = const {},
     this.activeBanks = const {},
+    this.bankMoves = const [],
     this.reconciliations = const [],
     this.latestCount,
     this.receivablesAtOpening = 0,
@@ -125,7 +134,15 @@ Carried carryForward(CarryInput i) {
     }
   }
 
-  // ---- Banks: a reconciliation since the opening date replaces it. ----------
+  // ---- Banks: opening balance plus everything recorded through them. --------
+  final moves = [
+    for (final m in i.bankMoves)
+      if (!_day(m.date).isBefore(start)) m
+  ];
+  int moved(String id, [DateTime? upTo]) => moves
+      .where((m) =>
+          m.account == id && (upTo == null || !m.date.isAfter(_day(upTo))))
+      .fold(0, (t, m) => t + m.amount);
   final latest = <String, BankReading>{};
   for (final r in i.reconciliations) {
     if (_day(r.date).isBefore(start)) continue;
@@ -137,21 +154,39 @@ Carried carryForward(CarryInput i) {
       if (k.startsWith(OpeningBalances.bankPrefix))
         k.substring(OpeningBalances.bankPrefix.length),
     ...i.activeBanks,
+    for (final m in moves)
+      if (m.account.isNotEmpty) m.account,
   };
   for (final id in ids) {
     final name = i.bankNames[id] ?? id;
-    final key = '${OpeningBalances.bankPrefix}$id';
+    final openBank = open('${OpeningBalances.bankPrefix}$id');
+    final balance = openBank + moved(id);
+    assets['Bank: $name'] = balance;
+    if (balance < 0) {
+      warnings.add('Bank: $name is below nil. Money into it may be missing, '
+          'or the opening balance is too low.');
+    }
     final r = latest[id];
     if (r != null) {
-      assets['Bank: $name (books at ${_date(r.date)})'] = r.book;
-    } else if (o.kobo.containsKey(key)) {
-      assets['Bank: $name (opening balance)'] = o.kobo[key]!;
-      warnings.add('$name has no reconciliation since the opening date, so it '
-          'shows the opening balance. Money in and out since is not counted.');
-    } else {
-      warnings.add('$name has no opening balance and no reconciliation, so it '
-          'shows as nil.');
+      final books = openBank + moved(id, r.date);
+      if (books != r.book) {
+        warnings.add('Your reconciliation of $name on ${_date(r.date)} gives '
+            '${carryMoney(r.book)} in the books, but the records come to '
+            '${carryMoney(books)}: ${carryMoney(r.book - books)} apart. '
+            'Look for a missing or wrong entry.');
+      }
     }
+  }
+  final unset = <String, int>{};
+  for (final m in moves) {
+    if (m.account.isEmpty) unset[m.via] = (unset[m.via] ?? 0) + m.amount;
+  }
+  for (final e in unset.entries) {
+    if (e.value == 0) continue;
+    assets['Bank not chosen: ${e.key}'] = e.value;
+    warnings.add('${carryMoney(e.value)} went through "${e.key}" since the '
+        'opening date, but no bank account is chosen for it. Choose one in '
+        'Accounts, under Payment methods.');
   }
 
   // ---- Stock: a count since the opening date replaces it. -------------------

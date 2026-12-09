@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:hive/hive.dart';
 
 import 'finance_boxes.dart';
@@ -226,6 +228,64 @@ class AccountsRepository {
       await b.delete(id);
     } catch (_) {
       return 'Could not delete the account. Please try again.';
+    }
+    return null;
+  }
+
+  // ---- the bank behind each payment method ------------------------------------
+
+  /// Stored in the accounts box, so it goes into every backup. It is not an
+  /// account record, so [banks] skips it.
+  static const String methodBanksKey = 'method_banks';
+
+  /// Payment method, as typed, to bank account id. Empty when nothing is set
+  /// or the setting cannot be read.
+  Map<String, String> methodBankChoices() {
+    try {
+      final v = box?.get(methodBanksKey);
+      if (v is! String) return const {};
+      final m = jsonDecode(v);
+      if (m is! Map) return const {};
+      return {
+        for (final e in m.entries)
+          if (e.key is String && e.value is String)
+            (e.key as String).trim(): e.value as String,
+      };
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Payment method, lower case, to bank account id.
+  Map<String, String> methodBanks() => {
+        for (final e in methodBankChoices().entries)
+          e.key.toLowerCase(): e.value,
+      };
+
+  /// Sets the bank that money paid by [method] goes into. A null [accountId]
+  /// clears it. Old records follow the setting too: none of them is changed.
+  Future<String?> setMethodBank(String method, String? accountId) async {
+    final b = box;
+    if (b == null) return _unavailable;
+    final key = method.trim();
+    final lower = key.toLowerCase();
+    if (key.isEmpty) return 'Enter the payment method.';
+    if (lower == 'cash' || lower == FundAccount.cashName.toLowerCase()) {
+      return 'Cash goes into petty cash, not a bank.';
+    }
+    if (accountId != null && (byId(accountId) == null ||
+        accountId == FundAccount.cashId)) {
+      return 'Choose a bank account.';
+    }
+    final next = Map<String, String>.of(methodBankChoices())
+      ..removeWhere((k, _) => k.toLowerCase() == lower);
+    if (accountId != null) {
+      next[key] = accountId;
+    }
+    try {
+      await b.put(methodBanksKey, jsonEncode(next));
+    } catch (_) {
+      return 'Could not save. Please try again.';
     }
     return null;
   }

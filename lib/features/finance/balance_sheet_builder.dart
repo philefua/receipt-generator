@@ -5,6 +5,7 @@ import '../../models/receipt.dart';
 import 'accounts_repository.dart';
 import 'balance_math.dart';
 import 'balance_repository.dart';
+import 'bank_ledger.dart';
 import 'balance_sheet.dart';
 import 'business_profile_repository.dart';
 import 'finance_boxes.dart';
@@ -113,6 +114,14 @@ Position buildPosition(OpeningBalances opening) {
       cashSalesFrom: petty.autoSalesFrom,
       bankNames: {for (final a in accounts) a.id: a.name},
       activeBanks: {for (final a in accounts) if (a.active) a.id},
+      bankMoves: bankMoves(
+        input: input,
+        resolver: BankResolver({for (final a in accounts) a.id: a.name},
+            AccountsRepository.instance.methodBanks()),
+        bills: bills,
+        taxes: taxes,
+        funds: funds,
+      ),
       reconciliations: readings,
       latestCount: counts.isEmpty
           ? null

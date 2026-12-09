@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../accounts_repository.dart';
 import '../models/fund_account.dart';
+import '../report_engine.dart';
+import 'pick_dialog.dart';
 
 /// Manager-only: the list of Cash and named bank accounts. Every owner-fund
 /// entry (Phase 2b) says which account received or paid the money. Reached from
@@ -168,6 +170,100 @@ class _AccountsPageState extends State<AccountsPage> {
     );
   }
 
+  // ---- payment methods -------------------------------------------------------
+
+  static const _none = '__none__';
+
+  /// Methods offered even before one is chosen. Others can be added by name.
+  static final _usual = [
+    'Transfer',
+    'POS',
+    'Bank transfer',
+    ReportEngine.notRecorded,
+  ];
+
+  Future<void> _chooseBank(String method) async {
+    final banks = _accounts.banks().where((a) => a.active).toList();
+    if (banks.isEmpty) return _snack('Add a bank account first.');
+    final pick = await pickOne(context, 'Bank for $method', {
+      for (final a in banks) a.id: a.name,
+      _none: 'No bank chosen',
+    });
+    if (pick == null || !mounted) return;
+    final err =
+        await _accounts.setMethodBank(method, pick == _none ? null : pick);
+    _snack(err ?? 'Saved. Old records follow this choice too.');
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _addMethod() async {
+    final ctl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add payment method'),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Method, as written on records',
+            hintText: 'For example: Card',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Next')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted || ctl.text.trim().isEmpty) return;
+    await _chooseBank(ctl.text.trim());
+  }
+
+  List<Widget> _methodTiles() {
+    final chosen = _accounts.methodBankChoices();
+    final names = <String>[
+      ..._usual,
+      for (final k in chosen.keys)
+        if (!_usual.any((u) => u.toLowerCase() == k.toLowerCase())) k,
+    ];
+    String? bankOf(String m) {
+      for (final e in chosen.entries) {
+        if (e.key.toLowerCase() == m.toLowerCase()) return e.value;
+      }
+      return null;
+    }
+
+    return [
+      for (final m in names)
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.swap_horiz),
+            title: Text(m == ReportEngine.notRecorded
+                ? 'Not recorded (bank withdrawals for petty cash, asset sales)'
+                : m),
+            subtitle: Text(bankOf(m) == null
+                ? 'No bank chosen'
+                : 'Goes into ${_accounts.nameOf(bankOf(m)!)}'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _chooseBank(m),
+          ),
+        ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: _addMethod,
+          icon: const Icon(Icons.add),
+          label: const Text('Add another payment method'),
+        ),
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final banks = _accounts.banks();
@@ -202,6 +298,19 @@ class _AccountsPageState extends State<AccountsPage> {
             )
           else
             for (final a in banks) _bankTile(a),
+          if (_accounts.isReady && banks.isNotEmpty) ...[
+            const SizedBox(height: 24),
+            Text('Payment methods',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              'Choose the bank that money paid by each method goes into. The '
+              'balance sheet uses this to work out each bank balance.',
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
+            const SizedBox(height: 8),
+            ..._methodTiles(),
+          ],
         ],
       ),
     );
