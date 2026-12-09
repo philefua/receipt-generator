@@ -119,6 +119,16 @@ class PersonFundSummary {
   final int expensesCapitalMinor;
   final int expensesRepaidMinor;
 
+  /// Share deposits received, what has been allotted from them (and how it
+  /// splits into share capital and share premium), and dividends declared and
+  /// paid in the two-step way.
+  final int depositsMinor;
+  final int allottedMinor;
+  final int allottedCapitalMinor;
+  final int allottedPremiumMinor;
+  final int dividendsDeclaredMinor;
+  final int dividendsPaidMinor;
+
   const PersonFundSummary({
     required this.personId,
     this.loansMinor = 0,
@@ -134,7 +144,19 @@ class PersonFundSummary {
     this.expensesOwedMinor = 0,
     this.expensesCapitalMinor = 0,
     this.expensesRepaidMinor = 0,
+    this.depositsMinor = 0,
+    this.allottedMinor = 0,
+    this.allottedCapitalMinor = 0,
+    this.allottedPremiumMinor = 0,
+    this.dividendsDeclaredMinor = 0,
+    this.dividendsPaidMinor = 0,
   });
+
+  /// What the person has deposited for shares that is not yet allotted.
+  int get depositBalanceMinor => depositsMinor - allottedMinor;
+
+  /// What the business still owes the person on declared dividends.
+  int get dividendPayableMinor => dividendsDeclaredMinor - dividendsPaidMinor;
 
   /// What the business still owes the person for expenses they paid.
   int get expenseBalanceMinor => expensesOwedMinor - expensesRepaidMinor;
@@ -158,7 +180,11 @@ class PersonFundSummary {
       nonCashMinor == 0 &&
       expensesOwedMinor == 0 &&
       expensesCapitalMinor == 0 &&
-      expensesRepaidMinor == 0;
+      expensesRepaidMinor == 0 &&
+      depositsMinor == 0 &&
+      allottedMinor == 0 &&
+      dividendsDeclaredMinor == 0 &&
+      dividendsPaidMinor == 0;
 }
 
 PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
@@ -166,6 +192,8 @@ PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
   var loans = 0, repaid = 0, shares = 0, grants = 0, divs = 0, adv = 0;
   var advBack = 0, cap = 0, draw = 0, nc = 0;
   var exOwed = 0, exCap = 0, exPaid = 0;
+  var dep = 0, allot = 0, allotCap = 0, allotPrem = 0;
+  var declared = 0, divPaid = 0;
   for (final e in entries) {
     if (e.personId != personId || !_countsBy(e, asOf)) continue;
     switch (e.kind) {
@@ -209,6 +237,20 @@ PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
       case FundKind.expenseRepaid:
         exPaid += e.amountMinor;
         break;
+      case FundKind.depositForShares:
+        dep += e.amountMinor;
+        break;
+      case FundKind.allotDeposit:
+        allot += e.amountMinor;
+        allotCap += shareCapitalPartMinor(e);
+        allotPrem += sharePremiumPartMinor(e);
+        break;
+      case FundKind.dividendDeclared:
+        declared += e.amountMinor;
+        break;
+      case FundKind.dividendPaid:
+        divPaid += e.amountMinor;
+        break;
       default:
         break;
     }
@@ -228,6 +270,12 @@ PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
     expensesOwedMinor: exOwed,
     expensesCapitalMinor: exCap,
     expensesRepaidMinor: exPaid,
+    depositsMinor: dep,
+    allottedMinor: allot,
+    allottedCapitalMinor: allotCap,
+    allottedPremiumMinor: allotPrem,
+    dividendsDeclaredMinor: declared,
+    dividendsPaidMinor: divPaid,
   );
 }
 
@@ -318,6 +366,104 @@ int totalAdvanceOutstandingMinor(Iterable<FundEntry> entries,
 /// Share money received in total on [asOf].
 int totalSharesPaidMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
     totalOfKindMinor(entries, FundKind.shares, asOf: asOf);
+
+// ---- share deposits, allotments and declared dividends -----------------------
+
+/// The share capital part of a money-for-shares entry or an allotment: shares
+/// x nominal value when the entry has them, otherwise the whole amount (money
+/// for shares saved without a share count is all capital, as it always was).
+/// Never more than the amount.
+int shareCapitalPartMinor(FundEntry e) {
+  if (e.shareCount > 0 && e.nominalMinor > 0) {
+    final capital = e.shareCount * e.nominalMinor;
+    return capital > e.amountMinor ? e.amountMinor : capital;
+  }
+  return e.amountMinor;
+}
+
+/// The share premium part: what was paid or allotted above the nominal value.
+int sharePremiumPartMinor(FundEntry e) =>
+    e.amountMinor - shareCapitalPartMinor(e);
+
+/// What [personId] has deposited for shares that is not yet allotted, on
+/// [asOf] (all time when null).
+int depositBalanceMinor(Iterable<FundEntry> entries, String personId,
+    {DateTime? asOf}) {
+  var balance = 0;
+  for (final e in entries) {
+    if (e.personId != personId || !_countsBy(e, asOf)) continue;
+    if (e.kind == FundKind.depositForShares) balance += e.amountMinor;
+    if (e.kind == FundKind.allotDeposit) balance -= e.amountMinor;
+  }
+  return balance;
+}
+
+/// The first day on which allotting would take what [personId] has deposited
+/// below zero, or null when it never does. On one day, deposits are applied
+/// before allotments.
+DateTime? firstNegativeDepositDate(
+        Iterable<FundEntry> entries, String personId) =>
+    _firstNegativeDate(
+        entries, personId, FundKind.depositForShares, FundKind.allotDeposit);
+
+/// Deposits for shares held by everyone and not yet allotted, on [asOf].
+int totalDepositsHeldMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
+    totalOfKindMinor(entries, FundKind.depositForShares, asOf: asOf) -
+    totalOfKindMinor(entries, FundKind.allotDeposit, asOf: asOf);
+
+/// Everything allotted from deposits on [asOf].
+int totalAllottedMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
+    totalOfKindMinor(entries, FundKind.allotDeposit, asOf: asOf);
+
+/// Share capital added by money for shares and by allotments on [asOf].
+int shareCapitalAddedMinor(Iterable<FundEntry> entries, {DateTime? asOf}) {
+  var total = 0;
+  for (final e in entries) {
+    if ((e.kind == FundKind.shares || e.kind == FundKind.allotDeposit) &&
+        _countsBy(e, asOf)) {
+      total += shareCapitalPartMinor(e);
+    }
+  }
+  return total;
+}
+
+/// Share premium added by money for shares and by allotments on [asOf].
+int sharePremiumAddedMinor(Iterable<FundEntry> entries, {DateTime? asOf}) {
+  var total = 0;
+  for (final e in entries) {
+    if ((e.kind == FundKind.shares || e.kind == FundKind.allotDeposit) &&
+        _countsBy(e, asOf)) {
+      total += sharePremiumPartMinor(e);
+    }
+  }
+  return total;
+}
+
+/// What the business still owes [personId] on declared dividends on [asOf]
+/// (all time when null): declared minus paid.
+int dividendPayableMinor(Iterable<FundEntry> entries, String personId,
+    {DateTime? asOf}) {
+  var balance = 0;
+  for (final e in entries) {
+    if (e.personId != personId || !_countsBy(e, asOf)) continue;
+    if (e.kind == FundKind.dividendDeclared) balance += e.amountMinor;
+    if (e.kind == FundKind.dividendPaid) balance -= e.amountMinor;
+  }
+  return balance;
+}
+
+/// The first day on which paying a dividend would take what is declared for
+/// [personId] below zero, or null when it never does. On one day, declarations
+/// are applied before payments.
+DateTime? firstNegativeDividendPayableDate(
+        Iterable<FundEntry> entries, String personId) =>
+    _firstNegativeDate(
+        entries, personId, FundKind.dividendDeclared, FundKind.dividendPaid);
+
+/// Dividends declared and not yet paid, for everyone, on [asOf].
+int totalDividendPayableMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
+    totalOfKindMinor(entries, FundKind.dividendDeclared, asOf: asOf) -
+    totalOfKindMinor(entries, FundKind.dividendPaid, asOf: asOf);
 
 /// Soft check, never blocks: share money received beyond the share capital in
 /// the people register on [asOf]. Returns a message, or null.

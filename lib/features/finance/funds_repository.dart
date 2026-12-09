@@ -47,6 +47,12 @@ class FundDraft {
   final String categoryId;
   final String treatment;
 
+  /// For an allotment (required) and for money for shares (optional): the
+  /// number of shares and the nominal value of one share in minor units. Shares
+  /// x nominal value is share capital; the rest of the amount is premium.
+  final int shareCount;
+  final int nominalMinor;
+
   const FundDraft({
     required this.kind,
     required this.date,
@@ -60,6 +66,8 @@ class FundDraft {
     this.cashOutId = '',
     this.categoryId = '',
     this.treatment = '',
+    this.shareCount = 0,
+    this.nominalMinor = 0,
   });
 }
 
@@ -97,6 +105,15 @@ class FundSaveResult {
 ///    below zero
 ///  - a dividend goes to a shareholder who holds shares on that date
 ///  - money for shares goes to a shareholder; an advance goes to a director
+///  - a deposit for shares goes to a shareholder and is held until an
+///    allotment turns it into shares; an allotment can never be more than the
+///    person has deposited, on any date, and needs the number of shares and
+///    the nominal value (shares x nominal value is capital, the rest premium)
+///  - a declared dividend goes to a shareholder who holds shares on that
+///    date; a payment against it can never be more than is declared and
+///    unpaid, on any date, and needs only that the person is a shareholder
+///  - a deposit or a declared dividend cannot be voided while an allotment or
+///    a payment depends on it
 ///  - no edit and no delete; the only change allowed is voiding, with a
 ///    reason. A loan or an advance cannot be voided while repayments or
 ///    returns depend on it.
@@ -327,6 +344,33 @@ class FundsRepository {
         return 'Choose whether the business pays it back or takes it as capital.';
       }
     }
+    final count = d.shareCount;
+    final nominal = d.nominalMinor;
+    if (count < 0 || nominal < 0) {
+      return 'The number of shares and the nominal value cannot be negative.';
+    }
+    if (FundKind.usesShareCount(d.kind)) {
+      if (d.kind == FundKind.allotDeposit && (count <= 0 || nominal <= 0)) {
+        return 'Enter the number of shares and the nominal value of one share.';
+      }
+      if (count > 0 || nominal > 0) {
+        if (count <= 0 || nominal <= 0) {
+          return 'Enter both the number of shares and the nominal value of '
+              'one share, or neither.';
+        }
+        if (count > OwnersRepository.maxShares) {
+          return 'That number of shares is too large.';
+        }
+        final amountMinor = (d.amount * 100).round();
+        if (count > amountMinor ~/ nominal) {
+          return 'Share capital (shares x nominal value) cannot be more than '
+              'the amount.';
+        }
+      }
+    } else if (count != 0 || nominal != 0) {
+      return 'A number of shares applies only to money for shares and to '
+          'allotments.';
+    }
     if (FundKind.needsDescription(d.kind)) {
       final s = d.description.trim();
       if (s.isEmpty) return 'Enter what was put in, for example "Printing machine".';
@@ -349,14 +393,18 @@ class FundsRepository {
     final p = owners.byId(pid);
     if (p == null) return 'That person could not be found.';
     if (!p.active) return '${p.name} is inactive. Make them active first.';
-    if (kind == FundKind.shares && !p.hasRole(OwnerRole.shareholder)) {
+    if ((kind == FundKind.shares ||
+            kind == FundKind.depositForShares ||
+            kind == FundKind.allotDeposit ||
+            kind == FundKind.dividendPaid) &&
+        !p.hasRole(OwnerRole.shareholder)) {
       return '${p.name} is not a shareholder.';
     }
     if ((kind == FundKind.directorAdvance || kind == FundKind.advanceReturned) &&
         !p.hasRole(OwnerRole.director)) {
       return '${p.name} is not a director.';
     }
-    if (kind == FundKind.dividend) {
+    if (kind == FundKind.dividend || kind == FundKind.dividendDeclared) {
       if (!p.hasRole(OwnerRole.shareholder)) return '${p.name} is not a shareholder.';
       if (p.sharesAt(d.date) <= 0) {
         return '${p.name} holds no shares on that date, so no dividend can be paid.';
@@ -381,11 +429,14 @@ class FundsRepository {
   String? _accountProblem(FundDraft d, AccountsRepository accounts) {
     final aid = d.accountId.trim();
     if (!FundKind.needsAccount(d.kind)) {
-      return aid.isEmpty
-          ? null
-          : d.kind == FundKind.paidForBusiness
-              ? 'The person paid it, so no business account moved.'
-              : 'A non-cash asset moves no money, so it has no account.';
+      if (aid.isEmpty) return null;
+      if (d.kind == FundKind.paidForBusiness) {
+        return 'The person paid it, so no business account moved.';
+      }
+      if (d.kind == FundKind.nonCashAsset) {
+        return 'A non-cash asset moves no money, so it has no account.';
+      }
+      return 'No money moves for this entry, so it has no account.';
     }
     if (aid.isEmpty) return 'Choose the account the money went into or came from.';
     final a = accounts.byId(aid);
@@ -405,7 +456,7 @@ class FundsRepository {
       return const FundSaveResult.failed(
           'Choose and save the business type first.');
     }
-    if (!FundKind.allowedFor(type).contains(d.kind)) {
+    if (!FundKind.acceptedFor(type).contains(d.kind)) {
       return FundSaveResult.failed(
           'This kind of entry is not available for a ${BusinessType.label(type)}.');
     }
@@ -446,9 +497,33 @@ class FundsRepository {
       cashOutId: d.cashOutId.trim(),
       categoryId: FundKind.needsExpense(d.kind) ? d.categoryId.trim() : '',
       treatment: FundKind.needsExpense(d.kind) ? d.treatment : '',
+      shareCount: FundKind.usesShareCount(d.kind) ? d.shareCount : 0,
+      nominalMinor: FundKind.usesShareCount(d.kind) ? d.nominalMinor : 0,
     );
 
     final existing = all();
+    if (d.kind == FundKind.allotDeposit) {
+      final bad =
+          firstNegativeDepositDate([...existing, entry], entry.personId);
+      if (bad != null) {
+        final name = owners.byId(entry.personId)?.name ?? 'this person';
+        return FundSaveResult.failed(
+            '$name has not deposited that much for shares by ${ymd(bad)}. '
+            'An allotment cannot be more than the deposits received up to '
+            'that date.');
+      }
+    }
+    if (d.kind == FundKind.dividendPaid) {
+      final bad = firstNegativeDividendPayableDate(
+          [...existing, entry], entry.personId);
+      if (bad != null) {
+        final name = owners.byId(entry.personId)?.name ?? 'this person';
+        return FundSaveResult.failed(
+            'No dividend is declared for $name to that amount on ${ymd(bad)}. '
+            'A payment cannot be more than the dividends declared up to that '
+            'date.');
+      }
+    }
     if (d.kind == FundKind.expenseRepaid) {
       final bad =
           firstNegativeExpenseOwedDate([...existing, entry], entry.personId);
@@ -484,9 +559,12 @@ class FundsRepository {
     String? warning;
     if (d.kind == FundKind.shares) {
       warning = sharesOverCapitalWarning(
-        paidMinor: totalSharesPaidMinor([...existing, entry]),
+        paidMinor: shareCapitalAddedMinor([...existing, entry]),
         capitalMinor: owners.shareCapitalMinor(),
       );
+    } else if (d.kind == FundKind.allotDeposit) {
+      warning = 'Now update the shareholding in the people register to match, '
+          'and file the return of allotment with the CAC.';
     }
 
     // The Loans register half. Saved first, so a refusal there stops the whole
@@ -576,7 +654,7 @@ class FundsRepository {
     final clock = now ?? DateTime.now();
     final owners = OwnersRepository.instance;
     final accounts = AccountsRepository.instance;
-    final allowed = FundKind.allowedFor(type);
+    final allowed = FundKind.acceptedFor(type);
     final existing = all();
     final pending = <FundEntry>[];
     final principalByLoan = <String, int>{};
@@ -605,8 +683,36 @@ class FundsRepository {
         amountMinor: (d.amount * 100).round(),
         personId: d.personId.trim(),
         accountId: FundKind.needsAccount(d.kind) ? d.accountId.trim() : '',
+        shareCount: FundKind.usesShareCount(d.kind) ? d.shareCount : 0,
+        nominalMinor: FundKind.usesShareCount(d.kind) ? d.nominalMinor : 0,
       );
       pending.add(entry);
+
+      if (d.kind == FundKind.allotDeposit) {
+        final bad = firstNegativeDepositDate(
+            [...existing, ...pending], entry.personId);
+        if (bad != null) {
+          final name = owners.byId(entry.personId)?.name ?? 'this person';
+          return (
+            index: i,
+            message: '$name has not deposited that much for shares by '
+                '${ymd(bad)}.',
+          );
+        }
+      }
+
+      if (d.kind == FundKind.dividendPaid) {
+        final bad = firstNegativeDividendPayableDate(
+            [...existing, ...pending], entry.personId);
+        if (bad != null) {
+          final name = owners.byId(entry.personId)?.name ?? 'this person';
+          return (
+            index: i,
+            message: 'No dividend is declared for $name to that amount on '
+                '${ymd(bad)}.',
+          );
+        }
+      }
 
       if (d.kind == FundKind.advanceReturned) {
         final bad =
@@ -738,6 +844,23 @@ class FundsRepository {
       if (bad != null) {
         return 'Repayments depend on this expense. Void the repayments dated '
             'from ${ymd(bad)} first.';
+      }
+    }
+    if (e.kind == FundKind.depositForShares) {
+      final others = [for (final x in all()) if (x.id != id) x];
+      final bad = firstNegativeDepositDate([...others, voided], e.personId);
+      if (bad != null) {
+        return 'An allotment depends on this deposit. Void the allotments '
+            'dated from ${ymd(bad)} first.';
+      }
+    }
+    if (e.kind == FundKind.dividendDeclared) {
+      final others = [for (final x in all()) if (x.id != id) x];
+      final bad =
+          firstNegativeDividendPayableDate([...others, voided], e.personId);
+      if (bad != null) {
+        return 'Payments depend on this declared dividend. Void the payments '
+            'dated from ${ymd(bad)} first.';
       }
     }
     if (e.kind == FundKind.directorAdvance) {

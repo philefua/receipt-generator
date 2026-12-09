@@ -33,6 +33,34 @@ class FundKind {
   /// The business pays a person back for expenses they paid for it.
   static const String expenseRepaid = 'expense_repaid';
 
+  // Share money and dividends in two steps (Phase 6b). Each step is its own
+  // entry, so the books show money received before shares exist, and a
+  // dividend that is declared before it is paid.
+
+  /// Money received that is to become shares later. Money in. Held as a
+  /// deposit, not as share capital, until it is allotted.
+  static const String depositForShares = 'deposit_for_shares';
+
+  /// Turns a person's deposit into shares. No money moves. Needs the number of
+  /// shares and the nominal value: shares x nominal value is share capital and
+  /// the rest of the amount is share premium.
+  static const String allotDeposit = 'allot_deposit';
+
+  /// A dividend the company has decided to pay. No money moves: it is owed
+  /// until it is paid.
+  static const String dividendDeclared = 'dividend_declared';
+
+  /// Money paid against a declared dividend. Money out.
+  static const String dividendPaid = 'dividend_paid';
+
+  /// The four kinds above.
+  static const List<String> shareDividendKinds = [
+    depositForShares,
+    allotDeposit,
+    dividendDeclared,
+    dividendPaid,
+  ];
+
   /// What the business owes for an expense a person paid.
   static const String treatmentLoan = 'loan';
   static const String treatmentCapital = 'capital';
@@ -53,6 +81,7 @@ class FundKind {
     nonCashAsset,
     paidForBusiness,
     expenseRepaid,
+    ...shareDividendKinds,
   ];
 
   /// The kinds each business type can record, in the order the form shows
@@ -91,6 +120,33 @@ class FundKind {
     return const [];
   }
 
+  /// The kinds the entry rules accept for a business [type]: everything in
+  /// [allowedFor], and for a limited company also the four share deposit and
+  /// dividend kinds. [allowedFor] stays as the list the existing screens and
+  /// the statement importer offer; a screen moves to this list when it is
+  /// ready to take the new kinds.
+  static List<String> acceptedFor(String type) {
+    if (type != BusinessType.limited) return allowedFor(type);
+    return const [
+      directorLoan,
+      shares,
+      depositForShares,
+      allotDeposit,
+      ownerGrant,
+      outsideGrant,
+      undecided,
+      advanceReturned,
+      loanRepayment,
+      paidForBusiness,
+      expenseRepaid,
+      dividend,
+      dividendDeclared,
+      dividendPaid,
+      directorAdvance,
+      nonCashAsset,
+    ];
+  }
+
   static bool isValid(String k) => all.contains(k);
 
   /// True when the entry is also kept in the Loans register: an owner loan
@@ -111,6 +167,7 @@ class FundKind {
   static bool isMoneyIn(String k) =>
       k == directorLoan ||
       k == shares ||
+      k == depositForShares ||
       k == capital ||
       k == advanceReturned ||
       k == ownerGrant ||
@@ -121,14 +178,22 @@ class FundKind {
   static bool isMoneyOut(String k) =>
       k == loanRepayment ||
       k == dividend ||
+      k == dividendPaid ||
       k == directorAdvance ||
       k == drawings ||
       k == expenseRepaid;
 
-  /// True when an account (Cash or a bank) is needed. A non-cash asset moves
-  /// no money, so it has no account.
+  /// True when an account (Cash or a bank) is needed. A non-cash asset, an
+  /// allotment and a declared dividend move no money, so they have no account.
   static bool needsAccount(String k) =>
-      k != nonCashAsset && k != paidForBusiness;
+      k != nonCashAsset &&
+      k != paidForBusiness &&
+      k != allotDeposit &&
+      k != dividendDeclared;
+
+  /// True when the entry can carry a number of shares and their nominal
+  /// value: money for shares (optional) and an allotment (required).
+  static bool usesShareCount(String k) => k == shares || k == allotDeposit;
 
   /// True when an expense category and a treatment (loan or capital) are
   /// needed.
@@ -163,6 +228,14 @@ class FundKind {
         return 'Loan from a director or shareholder';
       case shares:
         return 'Money paid for shares';
+      case depositForShares:
+        return 'Deposit for shares';
+      case allotDeposit:
+        return 'Allot shares for a deposit';
+      case dividendDeclared:
+        return 'Dividend declared';
+      case dividendPaid:
+        return 'Dividend paid';
       case capital:
         return type == BusinessType.partnership
             ? 'Capital put in by a partner'
@@ -203,6 +276,14 @@ class FundKind {
         return 'The business owes this money back. It adds to what is owed to the person.';
       case shares:
         return 'Money received for shares. Not income and not repaid.';
+      case depositForShares:
+        return 'Money received that will become shares later. Not income. It stays a deposit until you allot the shares.';
+      case allotDeposit:
+        return 'Turns a person\'s deposit into shares. No money moves. Shares x nominal value go to share capital and the rest to share premium.';
+      case dividendDeclared:
+        return 'A dividend the company has decided to pay a shareholder. No money moves yet: it is owed until you record the payment.';
+      case dividendPaid:
+        return 'Pays a shareholder a dividend already declared. It cannot be more than what is declared and not yet paid.';
       case ownerGrant:
         return 'Money an owner gave and does not want back. Not a loan.';
       case outsideGrant:
@@ -286,6 +367,12 @@ class FundEntry {
   final String categoryId;
   final String treatment;
 
+  /// For an allotment, and for money for shares that names its shares: the
+  /// number of shares and the nominal value of one share in minor units. Zero
+  /// for every other entry, and for money for shares saved without them.
+  final int shareCount;
+  final int nominalMinor;
+
   final DateTime? voidedAt;
   final String? voidReason;
 
@@ -305,6 +392,8 @@ class FundEntry {
     this.cashOutId = '',
     this.categoryId = '',
     this.treatment = '',
+    this.shareCount = 0,
+    this.nominalMinor = 0,
     this.voidedAt,
     this.voidReason,
   });
@@ -331,6 +420,8 @@ class FundEntry {
         cashOutId: cashOutId,
         categoryId: categoryId,
         treatment: treatment,
+        shareCount: shareCount,
+        nominalMinor: nominalMinor,
         voidedAt: at,
         voidReason: reason,
       );
@@ -356,6 +447,8 @@ class FundEntry {
         if (cashOutId.isNotEmpty) 'cashOutId': cashOutId,
         if (categoryId.isNotEmpty) 'categoryId': categoryId,
         if (treatment.isNotEmpty) 'treatment': treatment,
+        if (shareCount > 0) 'shareCount': shareCount,
+        if (nominalMinor > 0) 'nominalMinor': nominalMinor,
         if (voidedAt != null) 'voidedAt': voidedAt!.toIso8601String(),
         if (voidReason != null) 'voidReason': voidReason,
       });
@@ -377,6 +470,11 @@ class FundEntry {
       if (date == null || created == null) return null;
       if (minor is! int || minor <= 0) return null;
       String text(String key) => j[key] is String ? j[key] as String : '';
+      int whole(String key) {
+        final v = j[key];
+        return v is int && v > 0 ? v : 0;
+      }
+
       final voidedAt = j['voidedAt'];
       final reason = j['voidReason'];
       return FundEntry(
@@ -395,6 +493,8 @@ class FundEntry {
         cashOutId: text('cashOutId'),
         categoryId: text('categoryId'),
         treatment: text('treatment'),
+        shareCount: whole('shareCount'),
+        nominalMinor: whole('nominalMinor'),
         voidedAt: voidedAt is String ? DateTime.tryParse(voidedAt) : null,
         voidReason: reason is String ? reason : null,
       );
