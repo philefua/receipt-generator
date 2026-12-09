@@ -804,7 +804,6 @@ class _Builder {
     int? vatPayable;
     if (s.vatEnabled) {
       // Receipt totals are taken to include VAT.
-      final rate = s.vatRatePercent;
       vatCollected = pnl.vatOnSalesMinor;
       vatPayable = vatCollected - inputVat;
     }
