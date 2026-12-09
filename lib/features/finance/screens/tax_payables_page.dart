@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
 
+import '../dividend_withholding.dart';
 import '../finance_boxes.dart';
 import '../opening_balances.dart';
 import '../tax_payables.dart';
@@ -101,6 +102,12 @@ class _TaxPayablesPageState extends State<TaxPayablesPage> {
   }
 
   Future<void> voidIt(TaxEntry e) async {
+    // Tax withheld on a dividend belongs to the dividend payment: voiding only
+    // the charge would leave the payment standing and the balance sheet out.
+    if (isDividendWithholding(e)) {
+      return say('This tax was withheld on a dividend payment. Void the '
+          'dividend payment in Director/Shareholder Funds instead.');
+    }
     var reason = '';
     final ok = await showDialog<bool>(
       context: context,

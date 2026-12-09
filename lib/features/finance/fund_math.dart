@@ -52,7 +52,7 @@ DateTime? _firstNegativeDate(Iterable<FundEntry> entries, String personId,
   });
   var balance = 0;
   for (final e in rows) {
-    balance += e.kind == increase ? e.amountMinor : -e.amountMinor;
+    balance += e.kind == increase ? e.grossMinor : -e.grossMinor;
     if (balance < 0) return e.date;
   }
   return null;
@@ -249,7 +249,7 @@ PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
         declared += e.amountMinor;
         break;
       case FundKind.dividendPaid:
-        divPaid += e.amountMinor;
+        divPaid += e.grossMinor;
         break;
       default:
         break;
@@ -447,7 +447,7 @@ int dividendPayableMinor(Iterable<FundEntry> entries, String personId,
   for (final e in entries) {
     if (e.personId != personId || !_countsBy(e, asOf)) continue;
     if (e.kind == FundKind.dividendDeclared) balance += e.amountMinor;
-    if (e.kind == FundKind.dividendPaid) balance -= e.amountMinor;
+    if (e.kind == FundKind.dividendPaid) balance -= e.grossMinor;
   }
   return balance;
 }
@@ -460,10 +460,17 @@ DateTime? firstNegativeDividendPayableDate(
     _firstNegativeDate(
         entries, personId, FundKind.dividendDeclared, FundKind.dividendPaid);
 
-/// Dividends declared and not yet paid, for everyone, on [asOf].
-int totalDividendPayableMinor(Iterable<FundEntry> entries, {DateTime? asOf}) =>
-    totalOfKindMinor(entries, FundKind.dividendDeclared, asOf: asOf) -
-    totalOfKindMinor(entries, FundKind.dividendPaid, asOf: asOf);
+/// Dividends declared and not yet paid, for everyone, on [asOf]. A payment
+/// settles the cash paid plus any tax withheld.
+int totalDividendPayableMinor(Iterable<FundEntry> entries, {DateTime? asOf}) {
+  var balance = 0;
+  for (final e in entries) {
+    if (!_countsBy(e, asOf)) continue;
+    if (e.kind == FundKind.dividendDeclared) balance += e.amountMinor;
+    if (e.kind == FundKind.dividendPaid) balance -= e.grossMinor;
+  }
+  return balance;
+}
 
 /// Soft check, never blocks: share money received beyond the share capital in
 /// the people register on [asOf]. Returns a message, or null.

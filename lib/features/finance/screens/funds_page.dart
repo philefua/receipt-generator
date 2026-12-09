@@ -8,6 +8,7 @@ import '../business_profile_repository.dart';
 import '../finance_repository.dart';
 import '../fund_math.dart';
 import '../funds_repository.dart';
+import '../dividend_withholding.dart';
 import '../models/business_profile.dart';
 import '../models/date_text.dart';
 import '../models/expense_category.dart';
@@ -47,6 +48,9 @@ class _FundsPageState extends State<FundsPage> {
   final _funds = FundsRepository.instance;
   final _owners = OwnersRepository.instance;
   final _accounts = AccountsRepository.instance;
+
+  /// When each allotment's return was filed with the CAC, read on each build.
+  Map<String, DateTime> _filings = const {};
 
   String get _symbol {
     try {
@@ -207,6 +211,65 @@ class _FundsPageState extends State<FundsPage> {
     );
   }
 
+  /// Allotments whose return has not been filed with the CAC yet, each with a
+  /// way to record the filing date. Hidden when there are none.
+  Widget _cacCard() {
+    final open = _funds.unfiledAllotments();
+    if (open.isEmpty) return const SizedBox.shrink();
+    final countFmt = NumberFormat('#,##0');
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Returns of allotment to file with the CAC',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              'After an allotment, the return of allotment is filed with the '
+              'CAC. Record the date when you have filed it.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            for (final e in open)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('${_personName(e.personId)}: '
+                    '${countFmt.format(e.shareCount)} shares'),
+                subtitle: Text('Allotted ${ymd(e.date)}'),
+                trailing: TextButton(
+                  onPressed: () => _recordFiling(e),
+                  child: const Text('Record filing date'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _recordFiling(FundEntry allotment) async {
+    final today = onlyDate(DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: today,
+      firstDate: allotment.date,
+      lastDate: today,
+      helpText: 'Date the return of allotment was filed',
+    );
+    if (picked == null || !mounted) return;
+    final err = await _funds.recordCacFiling(allotment.id, picked);
+    _snack(err ?? 'Filing date recorded.');
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _clearFiling(FundEntry allotment) async {
+    final err = await _funds.clearCacFiling(allotment.id);
+    _snack(err ?? 'Filing date cleared. The return shows as not filed.');
+    if (mounted) setState(() {});
+  }
+
   Widget _summaryCard(List<FundEntry> entries) {
     final today = DateTime.now();
     final type = _type;
@@ -244,6 +307,9 @@ class _FundsPageState extends State<FundsPage> {
         ],
         MapEntry('Dividends paid',
             total(FundKind.dividend) + total(FundKind.dividendPaid)),
+        if (totalWithheldMinor(entries, asOf: today) != 0)
+          MapEntry('Tax withheld on dividends',
+              totalWithheldMinor(entries, asOf: today)),
         MapEntry('Directors owe the business (advances)',
             totalAdvanceOutstandingMinor(entries, asOf: today)),
       ] else ...[
@@ -373,6 +439,13 @@ class _FundsPageState extends State<FundsPage> {
         'Capital ${_money(shareCapitalPartMinor(e))}, '
             'premium ${_money(sharePremiumPartMinor(e))}',
       ],
+      if (e.withheldMinor > 0)
+        'Dividend ${_money(e.grossMinor)}, tax withheld '
+            '${_money(e.withheldMinor)}',
+      if (e.kind == FundKind.allotDeposit && !e.isVoided)
+        _filings.containsKey(e.id)
+            ? 'CAC return filed ${ymd(_filings[e.id]!)}'
+            : 'CAC return not yet filed',
       if (e.note.isNotEmpty) e.note,
       if (e.isLinkedToLoans) 'In the Loans list',
       if (e.cashOutId.isNotEmpty) 'From cash taken by owner',
@@ -410,9 +483,15 @@ class _FundsPageState extends State<FundsPage> {
               PopupMenuButton<String>(
                 onSelected: (v) {
                   if (v == 'void') _void(e);
+                  if (v == 'clear_filing') _clearFiling(e);
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'void', child: Text('Void')),
+                itemBuilder: (_) => [
+                  if (e.kind == FundKind.allotDeposit &&
+                      _filings.containsKey(e.id))
+                    const PopupMenuItem(
+                        value: 'clear_filing',
+                        child: Text('Clear CAC filing date')),
+                  const PopupMenuItem(value: 'void', child: Text('Void')),
                 ],
               ),
           ],
@@ -446,6 +525,7 @@ class _FundsPageState extends State<FundsPage> {
     }
 
     final entries = _funds.all();
+    _filings = _funds.cacFilings();
     final newestFirst = entries.reversed.toList();
     final twoStepNote = type == BusinessType.limited
         ? ' A deposit for shares is held until you allot the shares, and a '
@@ -471,6 +551,7 @@ class _FundsPageState extends State<FundsPage> {
           const SizedBox(height: 12),
           _ownerCashCard(),
           _pastOwnerPaymentsCard(),
+          _cacCard(),
           _summaryCard(entries),
           _peopleCard(entries),
           const SizedBox(height: 8),
@@ -516,6 +597,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
   final _noteCtl = TextEditingController();
   final _countCtl = TextEditingController();
   final _nominalCtl = TextEditingController();
+  final _withheldCtl = TextEditingController();
 
   String? _kind;
   DateTime _date = onlyDate(DateTime.now());
@@ -543,6 +625,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
     _noteCtl.dispose();
     _countCtl.dispose();
     _nominalCtl.dispose();
+    _withheldCtl.dispose();
     super.dispose();
   }
 
@@ -652,6 +735,20 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       return;
     }
 
+    // Tax withheld on a dividend payment (optional).
+    var withheld = 0.0;
+    if (FundKind.usesWithholding(kind)) {
+      final w = _withheldCtl.text.replaceAll(',', '').trim();
+      if (w.isNotEmpty) {
+        final v = double.tryParse(w);
+        if (v == null) {
+          setState(() => _error = 'Enter the tax withheld as a number.');
+          return;
+        }
+        withheld = v;
+      }
+    }
+
     setState(() {
       _error = null;
       _saving = true;
@@ -672,6 +769,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       treatment: FundKind.needsExpense(kind) ? (_treatment ?? '') : '',
       shareCount: shareCount,
       nominalMinor: nominalMinor,
+      withheld: withheld,
     ));
     if (!mounted) return;
     if (!r.ok) {
@@ -886,6 +984,40 @@ class _AddFundDialogState extends State<_AddFundDialog> {
     ];
   }
 
+  /// Tax withheld on a dividend payment, typed by the manager (no rate is
+  /// built in), with what the shareholder is paid in cash.
+  List<Widget> _withholdingFields() {
+    final gross = _minorOf(_amountCtl.text);
+    final withheld = _minorOf(_withheldCtl.text) ?? 0;
+    Widget? preview;
+    if (gross != null && gross > 0 && withheld > 0) {
+      preview = withheld >= gross
+          ? Text('The tax withheld must be less than the dividend.',
+              style: TextStyle(color: Theme.of(context).colorScheme.error))
+          : Text(
+              'Cash paid ${_money(gross - withheld)} · '
+              'Tax withheld ${_money(withheld)} · '
+              'Dividend settled ${_money(gross)}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            );
+    }
+    return [
+      TextField(
+        controller: _withheldCtl,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(
+          labelText: 'Tax withheld (optional)',
+          prefixText: widget.symbol.isEmpty ? null : '${widget.symbol} ',
+          helperText: 'Kept back for the tax office. It is added to WHT in '
+              'Tax payables until you remit it.',
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      if (preview != null)
+        Padding(padding: const EdgeInsets.only(top: 8), child: preview),
+    ];
+  }
+
   String _amountLabel(String? kind) {
     if (kind == FundKind.nonCashAsset) return 'Value';
     if (kind == FundKind.dividendDeclared && _declareAll) {
@@ -893,6 +1025,9 @@ class _AddFundDialogState extends State<_AddFundDialog> {
     }
     if (kind == FundKind.allotDeposit) return 'Amount allotted from the deposit';
     if (kind == FundKind.dividendDeclared) return 'Dividend declared';
+    if (kind == FundKind.dividendPaid) {
+      return 'Dividend paid (before any tax withheld)';
+    }
     return 'Amount';
   }
 
@@ -928,6 +1063,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
                 _nominalCtl.clear();
                 _nominalEdited = false;
                 _declareAll = false;
+                _withheldCtl.clear();
               }),
             ),
             if (kind != null)
@@ -987,6 +1123,8 @@ class _AddFundDialogState extends State<_AddFundDialog> {
             if (kind == FundKind.loanRepayment) _loanPicker(),
             if (kind == FundKind.allotDeposit || kind == FundKind.dividendPaid)
               _balanceLine(),
+            if (kind != null && FundKind.usesWithholding(kind))
+              ..._withholdingFields(),
             if (kind != null && FundKind.usesShareCount(kind))
               ..._shareFields(kind),
             if (kind != null && FundKind.needsExpense(kind)) ...[

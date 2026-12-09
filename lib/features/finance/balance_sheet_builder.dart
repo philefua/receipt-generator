@@ -8,6 +8,7 @@ import 'balance_repository.dart';
 import 'bank_ledger.dart';
 import 'balance_sheet.dart';
 import 'business_profile_repository.dart';
+import 'dividend_withholding.dart';
 import 'finance_boxes.dart';
 import 'fund_math.dart';
 import 'funds_repository.dart';
@@ -233,6 +234,9 @@ Position buildPosition(OpeningBalances opening) {
             !t.remittance &&
             t.voidReason.isEmpty &&
             t.tax != 'Pension' &&
+            // Tax withheld on a dividend: the payment already took the whole
+            // dividend off the payable, so it is not a second cost.
+            !isDividendWithholding(t) &&
             !t.date.isBefore(start))
         .fold(0, (s, t) => s + t.amount);
     final company = BusinessProfileRepository.instance.profile.type ==

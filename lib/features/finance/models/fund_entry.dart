@@ -149,6 +149,11 @@ class FundKind {
 
   static bool isValid(String k) => all.contains(k);
 
+  /// True when tax can be withheld from the payment: a dividend paid. Then
+  /// the amount is the cash paid and the tax withheld is extra: the dividend
+  /// settled is both together.
+  static bool usesWithholding(String k) => k == dividendPaid;
+
   /// True when the entry is also kept in the Loans register: an owner loan
   /// creates a loan there and a repayment creates a repayment on it.
   static bool usesLoansRegister(String k) =>
@@ -373,6 +378,16 @@ class FundEntry {
   final int shareCount;
   final int nominalMinor;
 
+  /// For a dividend paid: the tax withheld, in minor units, and the id of the
+  /// WHT charge in Tax payables made for it. [amountMinor] is the cash paid;
+  /// the dividend settled is [grossMinor]. Zero and empty for every other
+  /// entry, and for dividends paid before withholding was recorded.
+  final int withheldMinor;
+  final String taxEntryId;
+
+  /// The id prefix of the Tax payables charge a dividend payment makes.
+  static const String taxIdPrefix = 'fundwht_';
+
   final DateTime? voidedAt;
   final String? voidReason;
 
@@ -394,9 +409,15 @@ class FundEntry {
     this.treatment = '',
     this.shareCount = 0,
     this.nominalMinor = 0,
+    this.withheldMinor = 0,
+    this.taxEntryId = '',
     this.voidedAt,
     this.voidReason,
   });
+
+  /// What the entry settles: the amount plus any tax withheld. Equal to
+  /// [amountMinor] for every entry without withholding.
+  int get grossMinor => amountMinor + withheldMinor;
 
   /// True when the Loans register holds this entry's loan or repayment.
   bool get isLinkedToLoans => loanId.isNotEmpty || loanTxnId.isNotEmpty;
@@ -422,6 +443,8 @@ class FundEntry {
         treatment: treatment,
         shareCount: shareCount,
         nominalMinor: nominalMinor,
+        withheldMinor: withheldMinor,
+        taxEntryId: taxEntryId,
         voidedAt: at,
         voidReason: reason,
       );
@@ -449,6 +472,8 @@ class FundEntry {
         if (treatment.isNotEmpty) 'treatment': treatment,
         if (shareCount > 0) 'shareCount': shareCount,
         if (nominalMinor > 0) 'nominalMinor': nominalMinor,
+        if (withheldMinor > 0) 'withheldMinor': withheldMinor,
+        if (taxEntryId.isNotEmpty) 'taxEntryId': taxEntryId,
         if (voidedAt != null) 'voidedAt': voidedAt!.toIso8601String(),
         if (voidReason != null) 'voidReason': voidReason,
       });
@@ -495,6 +520,8 @@ class FundEntry {
         treatment: text('treatment'),
         shareCount: whole('shareCount'),
         nominalMinor: whole('nominalMinor'),
+        withheldMinor: whole('withheldMinor'),
+        taxEntryId: text('taxEntryId'),
         voidedAt: voidedAt is String ? DateTime.tryParse(voidedAt) : null,
         voidReason: reason is String ? reason : null,
       );

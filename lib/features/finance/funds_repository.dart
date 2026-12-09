@@ -2,11 +2,13 @@ import 'package:hive/hive.dart';
 
 import 'accounts_repository.dart';
 import 'business_profile_repository.dart';
+import 'dividend_withholding.dart';
 import 'finance_boxes.dart';
 import 'finance_repository.dart';
 import 'fund_math.dart';
 import 'loan_repository.dart';
 import 'models/business_profile.dart';
+import 'models/cac_filing.dart';
 import 'models/date_text.dart';
 import 'models/expense_category.dart';
 import 'models/fund_account.dart';
@@ -18,6 +20,7 @@ import 'models/petty_cash_out.dart';
 import 'owners_repository.dart';
 import 'petty_cash_repository.dart';
 import 'petty_cash_math.dart' show CashOutReason, pettyCashPaidFrom;
+import 'tax_payables.dart';
 
 /// One entry to be saved, for [FundsRepository.add].
 class FundDraft {
@@ -53,6 +56,11 @@ class FundDraft {
   final int shareCount;
   final int nominalMinor;
 
+  /// For a dividend paid: the tax withheld, in naira. Then [amount] is the
+  /// whole dividend settled and the cash paid is [amount] less this. Saved as
+  /// a WHT charge in Tax payables as well as on the entry.
+  final double withheld;
+
   const FundDraft({
     required this.kind,
     required this.date,
@@ -68,6 +76,7 @@ class FundDraft {
     this.treatment = '',
     this.shareCount = 0,
     this.nominalMinor = 0,
+    this.withheld = 0,
   });
 }
 
@@ -153,6 +162,10 @@ class DeclareAllResult {
 /// stays as it is and keeps moving the float, so the entry does not move it
 /// again. A cash-out can be classified once; voiding the entry puts it back
 /// in the list to classify.
+/// Tax withheld on a dividend payment (Phase 6b-4): the entry's amount is the
+/// cash paid, the tax withheld is saved with it and as a WHT charge in Tax
+/// payables, and the dividend settled is both together. Voiding the payment
+/// voids the charge. Either both records are saved or neither.
 /// Either both records are saved or neither. Entries saved before the link
 /// have no loan id and stay as they were.
 class FundsRepository {
@@ -237,6 +250,99 @@ class FundsRepository {
     } catch (_) {
       return true;
     }
+  }
+
+  Box<dynamic>? get _taxBox {
+    try {
+      return Hive.isBoxOpen(FinanceBoxes.taxBox)
+          ? Hive.box<dynamic>(FinanceBoxes.taxBox)
+          : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ---- CAC return of allotment -----------------------------------------------
+
+  /// The date each allotment's return was filed with the CAC, by allotment id.
+  /// Kept as a small separate record in the funds box, because entries are
+  /// never edited. Damaged records are skipped.
+  Map<String, DateTime> cacFilings() {
+    final b = box;
+    if (b == null) return const {};
+    final out = <String, DateTime>{};
+    try {
+      for (final v in b.values) {
+        final f = CacFiling.tryParse(v);
+        if (f != null) out[f.allotmentId] = f.filedOn;
+      }
+    } catch (_) {
+      return const {};
+    }
+    return out;
+  }
+
+  /// The allotments that are not voided and whose return has not been filed,
+  /// oldest first.
+  List<FundEntry> unfiledAllotments() {
+    final filed = cacFilings();
+    return [
+      for (final e in all())
+        if (e.kind == FundKind.allotDeposit &&
+            !e.isVoided &&
+            !filed.containsKey(e.id))
+          e,
+    ];
+  }
+
+  /// Records the day the return of allotment for [allotmentId] was filed.
+  /// Returns an error message, or null. A filing can be recorded once; clear it
+  /// first to record another date.
+  Future<String?> recordCacFiling(String allotmentId, DateTime filedOn,
+      {DateTime? now}) async {
+    final b = box;
+    if (b == null) return _unavailable;
+    final e = byId(allotmentId);
+    if (e == null || e.kind != FundKind.allotDeposit) {
+      return 'That allotment could not be found.';
+    }
+    if (e.isVoided) return 'That allotment is voided.';
+    final clock = now ?? DateTime.now();
+    final day = dateOnly(filedOn);
+    if (day.isAfter(dateOnly(clock))) {
+      return 'The filing date cannot be in the future.';
+    }
+    if (day.isBefore(e.date)) {
+      return 'The return cannot be filed before the allotment (${ymd(e.date)}).';
+    }
+    if (cacFilings().containsKey(allotmentId)) {
+      return 'A filing date is already recorded. Clear it first to change it.';
+    }
+    try {
+      await b.put(
+          CacFiling.keyFor(allotmentId),
+          CacFiling.encode(
+              allotmentId: allotmentId, filedOn: day, recordedAt: clock));
+    } catch (_) {
+      return 'Could not save the filing date. Please try again.';
+    }
+    return null;
+  }
+
+  /// Removes a recorded filing date, so the allotment shows as not filed
+  /// again. Returns an error message, or null.
+  Future<String?> clearCacFiling(String allotmentId) async {
+    final b = box;
+    if (b == null) return _unavailable;
+    if (!cacFilings().containsKey(allotmentId)) {
+      return 'No filing date is recorded for that allotment.';
+    }
+    try {
+      await b.delete(CacFiling.keyFor(allotmentId));
+    } catch (_) {
+      return 'Could not clear the filing date. Please try again.';
+    }
+    return null;
   }
 
   // ---- cash taken by the owner ----------------------------------------------
@@ -347,6 +453,17 @@ class FundsRepository {
     }
     if (dateOnly(d.date).isAfter(dateOnly(today))) {
       return 'The date cannot be in the future.';
+    }
+    if (d.withheld.isNaN || d.withheld.isInfinite || d.withheld < 0) {
+      return 'The tax withheld cannot be negative.';
+    }
+    if (d.withheld > 0) {
+      if (!FundKind.usesWithholding(d.kind)) {
+        return 'Tax can be withheld only on a dividend payment.';
+      }
+      if ((d.withheld * 100).round() >= (d.amount * 100).round()) {
+        return 'The tax withheld must be less than the dividend.';
+      }
     }
     if (d.note.trim().length > maxNoteLength) {
       return 'The note is too long (at most $maxNoteLength characters).';
@@ -504,12 +621,17 @@ class FundsRepository {
       stamp++;
     }
     final id = '$idPrefix$stamp';
+    final withheldMinor = FundKind.usesWithholding(d.kind)
+        ? (d.withheld * 100).round()
+        : 0;
     var entry = FundEntry(
       id: id,
       kind: d.kind,
       date: dateOnly(d.date),
       createdAt: clock,
-      amountMinor: (d.amount * 100).round(),
+      amountMinor: (d.amount * 100).round() - withheldMinor,
+      withheldMinor: withheldMinor,
+      taxEntryId: withheldMinor > 0 ? '${FundEntry.taxIdPrefix}$id' : '',
       personId: d.personId.trim(),
       accountId: FundKind.needsAccount(d.kind) ? d.accountId.trim() : '',
       sourceName: FundKind.needsSourceName(d.kind) ? d.sourceName.trim() : '',
@@ -579,6 +701,10 @@ class FundsRepository {
     }
 
     String? warning;
+    if (withheldMinor > 0) {
+      warning = 'Tax withheld is now owed in Tax payables (WHT). Record the '
+          'payment there when you remit it.';
+    }
     if (d.kind == FundKind.shares) {
       warning = sharesOverCapitalWarning(
         paidMinor: shareCapitalAddedMinor([...existing, entry]),
@@ -647,9 +773,33 @@ class FundsRepository {
       }
     }
 
+    // The Tax payables half: the WHT charge for tax withheld on a dividend.
+    String? newTaxId;
+    if (entry.withheldMinor > 0) {
+      final tb = _taxBox;
+      if (tb == null) {
+        return const FundSaveResult.failed(
+            'Tax payables are not available on this device.');
+      }
+      final charge =
+          withholdingChargeFor(entry, owners.byId(entry.personId)?.name ?? '');
+      try {
+        await tb.put(charge.id, charge.encode());
+        newTaxId = charge.id;
+      } catch (_) {
+        return const FundSaveResult.failed(
+            'Could not save the tax withheld. Please try again.');
+      }
+    }
+
     try {
       await b.put(id, entry.toJsonString());
     } catch (_) {
+      if (newTaxId != null) {
+        try {
+          await _taxBox?.delete(newTaxId);
+        } catch (_) {}
+      }
       if (newTxnId != null) await loans.discardRepayment(newTxnId);
       if (newLoanId != null) await loans.discardLoan(newLoanId);
       return const FundSaveResult.failed(
@@ -771,12 +921,16 @@ class FundsRepository {
       final accountErr = _accountProblem(d, accounts);
       if (accountErr != null) return (index: i, message: accountErr);
 
+      final batchWithheld = FundKind.usesWithholding(d.kind)
+          ? (d.withheld * 100).round()
+          : 0;
       final entry = FundEntry(
         id: 'check_$i',
         kind: d.kind,
         date: dateOnly(d.date),
         createdAt: clock,
-        amountMinor: (d.amount * 100).round(),
+        amountMinor: (d.amount * 100).round() - batchWithheld,
+        withheldMinor: batchWithheld,
         personId: d.personId.trim(),
         accountId: FundKind.needsAccount(d.kind) ? d.accountId.trim() : '',
         shareCount: FundKind.usesShareCount(d.kind) ? d.shareCount : 0,
@@ -884,6 +1038,7 @@ class FundsRepository {
           if (e.kind == FundKind.directorLoan && e.loanId.isNotEmpty) {
             await loans.discardLoan(e.loanId);
           }
+          if (e.taxEntryId.isNotEmpty) await _taxBox?.delete(e.taxEntryId);
         }
         await b.delete(id);
       } catch (_) {
@@ -968,6 +1123,30 @@ class FundsRepository {
       }
     }
 
+    // The Tax payables half: the WHT charge made for tax withheld on a
+    // dividend payment, voided with it. Put back below if the entry itself
+    // cannot be saved.
+    String? taxBackup;
+    if (e.taxEntryId.isNotEmpty) {
+      final tb = _taxBox;
+      if (tb == null) {
+        return 'Tax payables are not available on this device.';
+      }
+      try {
+        final raw = tb.get(e.taxEntryId);
+        if (raw is String) {
+          final charge = TaxEntry.decode(raw);
+          if (charge.voidReason.isEmpty) {
+            await tb.put(e.taxEntryId,
+                charge.voided('Dividend payment voided: $clean').encode());
+            taxBackup = raw;
+          }
+        }
+      } catch (_) {
+        return 'Could not void the tax withheld. Please try again.';
+      }
+    }
+
     // The Loans register half, voided first so a refusal there stops the
     // whole void; put back below if the entry itself cannot be saved.
     final loans = LoanRepository.instance;
@@ -994,6 +1173,11 @@ class FundsRepository {
     try {
       await b.put(id, voided.toJsonString());
     } catch (_) {
+      if (taxBackup != null) {
+        try {
+          await _taxBox?.put(e.taxEntryId, taxBackup);
+        } catch (_) {}
+      }
       if (voidedLoan != null) await loans.unvoidLoan(voidedLoan);
       if (voidedTxn != null) await loans.unvoidRepayment(voidedTxn);
       return 'Could not void the entry. Please try again.';
