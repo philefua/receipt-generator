@@ -29,6 +29,11 @@ import 'owner_cash_outs_page.dart';
 /// entered again. Loans from a person and their repayments are also kept in
 /// the Loans list (as loans from an owner), which is also what moves petty
 /// cash for money paid in Cash; voiding here voids them there too.
+///
+/// A limited company also has share money and dividends in two steps (Phase
+/// 6b): a deposit for shares that is later allotted, and a dividend that is
+/// declared and later paid. These are offered only on this screen; cash taken
+/// by the owner and the statement importer keep their own lists.
 class FundsPage extends StatefulWidget {
   const FundsPage({super.key});
 
@@ -71,8 +76,45 @@ class _FundsPageState extends State<FundsPage> {
       builder: (ctx) => _AddFundDialog(symbol: _symbol, type: _type),
     );
     if (result == null || !mounted) return;
-    _snack(result.warning ?? 'Entry saved.');
     setState(() {});
+    final saved = _entryById(result.id);
+    if (saved != null &&
+        saved.kind == FundKind.allotDeposit &&
+        result.warning != null) {
+      await _allotmentReminder(saved, result.warning!);
+      return;
+    }
+    _snack(result.warning ?? 'Entry saved.');
+  }
+
+  FundEntry? _entryById(String? id) {
+    if (id == null) return null;
+    for (final e in _funds.all()) {
+      if (e.id == id) return e;
+    }
+    return null;
+  }
+
+  /// Shown after an allotment is saved: the register and the CAC are not
+  /// updated by the app, so the manager is asked to do both.
+  Future<void> _allotmentReminder(FundEntry e, String message) async {
+    final count = NumberFormat('#,##0').format(e.shareCount);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Shares allotted'),
+        content: Text(
+          '$count shares for ${_personName(e.personId)}: share capital '
+          '${_money(shareCapitalPartMinor(e))}, share premium '
+          '${_money(sharePremiumPartMinor(e))}.\n\n$message',
+        ),
+        actions: [
+          FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('OK')),
+        ],
+      ),
+    );
   }
 
   // ---- void ------------------------------------------------------------------
@@ -171,6 +213,17 @@ class _FundsPageState extends State<FundsPage> {
     int total(String kind) => totalOfKindMinor(entries, kind, asOf: today);
     final grants = total(FundKind.ownerGrant) + total(FundKind.outsideGrant);
     final limited = type == BusinessType.limited;
+    // Share deposits and allotments, and dividends in two steps (Phase 6b).
+    // Shown only once such an entry exists, so the card is unchanged before.
+    var allotCapital = 0, allotPremium = 0;
+    for (final e in entries) {
+      if (e.kind != FundKind.allotDeposit || e.isVoided) continue;
+      if (e.date.isAfter(onlyDate(today))) continue;
+      allotCapital += shareCapitalPartMinor(e);
+      allotPremium += sharePremiumPartMinor(e);
+    }
+    final depositsHeld = totalDepositsHeldMinor(entries, asOf: today);
+    final declared = total(FundKind.dividendDeclared);
     final rows = <MapEntry<String, int>>[
       MapEntry(
           limited
@@ -179,7 +232,18 @@ class _FundsPageState extends State<FundsPage> {
           totalLoanOwedMinor(entries, asOf: today)),
       if (limited) ...[
         MapEntry('Money received for shares', total(FundKind.shares)),
-        MapEntry('Dividends paid', total(FundKind.dividend)),
+        if (depositsHeld != 0 || allotCapital != 0 || allotPremium != 0) ...[
+          MapEntry('Deposits for shares held (not yet allotted)', depositsHeld),
+          MapEntry('Shares allotted: share capital', allotCapital),
+          MapEntry('Shares allotted: share premium', allotPremium),
+        ],
+        if (declared != 0) ...[
+          MapEntry('Dividends declared', declared),
+          MapEntry('Dividends declared, not yet paid',
+              totalDividendPayableMinor(entries, asOf: today)),
+        ],
+        MapEntry('Dividends paid',
+            total(FundKind.dividend) + total(FundKind.dividendPaid)),
         MapEntry('Directors owe the business (advances)',
             totalAdvanceOutstandingMinor(entries, asOf: today)),
       ] else ...[
@@ -238,7 +302,15 @@ class _FundsPageState extends State<FundsPage> {
           'Loans owed ${_money(s.loanBalanceMinor)}',
         if (s.sharesPaidMinor != 0) 'Paid for shares ${_money(s.sharesPaidMinor)}',
         if (s.ownerGrantsMinor != 0) 'Grants ${_money(s.ownerGrantsMinor)}',
+        if (s.depositsMinor != 0 || s.allottedMinor != 0)
+          'Deposit for shares held ${_money(s.depositBalanceMinor)}',
+        if (s.allottedMinor != 0)
+          'Allotted: capital ${_money(s.allottedCapitalMinor)}, '
+              'premium ${_money(s.allottedPremiumMinor)}',
         if (s.dividendsMinor != 0) 'Dividends ${_money(s.dividendsMinor)}',
+        if (s.dividendsDeclaredMinor != 0 || s.dividendsPaidMinor != 0)
+          'Dividends declared ${_money(s.dividendsDeclaredMinor)}, '
+              'still owed ${_money(s.dividendPayableMinor)}',
         if (s.advancesMinor != 0 || s.advancesReturnedMinor != 0)
           'Owes on advances ${_money(s.advanceBalanceMinor)}',
         if (s.capitalMinor != 0) 'Capital ${_money(s.capitalMinor)}',
@@ -295,6 +367,12 @@ class _FundsPageState extends State<FundsPage> {
       if (e.treatment.isNotEmpty)
         e.treatment == FundKind.treatmentLoan ? 'Owed back' : 'Taken as capital',
       if (e.description.isNotEmpty) e.description,
+      if (e.shareCount > 0 && e.nominalMinor > 0) ...[
+        '${NumberFormat('#,##0').format(e.shareCount)} shares at '
+            '${_money(e.nominalMinor)}',
+        'Capital ${_money(shareCapitalPartMinor(e))}, '
+            'premium ${_money(sharePremiumPartMinor(e))}',
+      ],
       if (e.note.isNotEmpty) e.note,
       if (e.isLinkedToLoans) 'In the Loans list',
       if (e.cashOutId.isNotEmpty) 'From cash taken by owner',
@@ -369,6 +447,10 @@ class _FundsPageState extends State<FundsPage> {
 
     final entries = _funds.all();
     final newestFirst = entries.reversed.toList();
+    final twoStepNote = type == BusinessType.limited
+        ? ' A deposit for shares is held until you allot the shares, and a '
+            'declared dividend is owed until you record the payment.'
+        : '';
     return Scaffold(
       appBar: AppBar(title: Text(title)),
       floatingActionButton: FloatingActionButton.extended(
@@ -383,7 +465,7 @@ class _FundsPageState extends State<FundsPage> {
             'Record money and assets that the people behind the business put in or take out. '
             'Entries are never edited. If one is wrong, void it with a reason and enter it again. '
             'Loans and repayments also appear in the Loans list, and money in or out of Cash changes petty cash. '
-            'Cash the owner took out of petty cash is classified under "Cash taken by owner".',
+            'Cash the owner took out of petty cash is classified under "Cash taken by owner".$twoStepNote',
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
@@ -407,6 +489,12 @@ class _FundsPageState extends State<FundsPage> {
 
 /// The "Add entry" dialog. It saves the entry itself and shows any problem
 /// inside the dialog, so nothing the manager typed is lost on a mistake.
+///
+/// For a limited company it also offers the two-step share and dividend kinds
+/// (Phase 6b): deposit for shares, allot shares for a deposit, dividend
+/// declared and dividend paid. Money for shares and an allotment can carry a
+/// number of shares and a nominal value, with a live split into share capital
+/// and share premium. The repository checks every rule again on save.
 class _AddFundDialog extends StatefulWidget {
   final String symbol;
   final String type;
@@ -417,6 +505,8 @@ class _AddFundDialog extends StatefulWidget {
 }
 
 class _AddFundDialogState extends State<_AddFundDialog> {
+  static final NumberFormat _moneyFmt = NumberFormat('#,##0.00');
+
   final _funds = FundsRepository.instance;
   final _owners = OwnersRepository.instance;
 
@@ -424,6 +514,8 @@ class _AddFundDialogState extends State<_AddFundDialog> {
   final _sourceCtl = TextEditingController();
   final _descCtl = TextEditingController();
   final _noteCtl = TextEditingController();
+  final _countCtl = TextEditingController();
+  final _nominalCtl = TextEditingController();
 
   String? _kind;
   DateTime _date = onlyDate(DateTime.now());
@@ -435,24 +527,74 @@ class _AddFundDialogState extends State<_AddFundDialog> {
   String? _error;
   bool _saving = false;
 
+  /// True once the manager has typed a nominal value, so a change of person or
+  /// date no longer replaces it with the register's figure.
+  bool _nominalEdited = false;
+
+  /// For a declared dividend: declare one total to every shareholder, split
+  /// by the shares each holds on the date, instead of to one person.
+  bool _declareAll = false;
+
   @override
   void dispose() {
     _amountCtl.dispose();
     _sourceCtl.dispose();
     _descCtl.dispose();
     _noteCtl.dispose();
+    _countCtl.dispose();
+    _nominalCtl.dispose();
     super.dispose();
   }
 
+  String _money(int minor) {
+    final sign = minor < 0 ? '-' : '';
+    return '$sign${widget.symbol}${_moneyFmt.format(minor.abs() / 100)}';
+  }
+
+  /// A typed money figure in minor units, or null when it is not a number.
+  static int? _minorOf(String text) {
+    final v = double.tryParse(text.replaceAll(',', '').trim());
+    return v == null ? null : (v * 100).round();
+  }
+
+  /// A typed whole number of shares, or null when it is not one.
+  static int? _countOf(String text) =>
+      int.tryParse(text.replaceAll(',', '').trim());
+
   List<OwnerPerson> _peopleFor(String? kind) {
     final people = _owners.active();
-    if (kind == FundKind.shares || kind == FundKind.dividend) {
+    if (kind == FundKind.shares ||
+        kind == FundKind.dividend ||
+        kind == FundKind.depositForShares ||
+        kind == FundKind.allotDeposit ||
+        kind == FundKind.dividendDeclared ||
+        kind == FundKind.dividendPaid) {
       return [for (final p in people) if (p.hasRole(OwnerRole.shareholder)) p];
     }
     if (kind == FundKind.directorAdvance || kind == FundKind.advanceReturned) {
       return [for (final p in people) if (p.hasRole(OwnerRole.director)) p];
     }
     return people;
+  }
+
+  /// Fills the nominal value from the person's holding in the people register
+  /// on the entry date (or their latest holding), unless the manager has typed
+  /// one. Left empty when the register has none.
+  void _prefillNominal() {
+    final kind = _kind;
+    if (_nominalEdited || kind == null || !FundKind.usesShareCount(kind)) {
+      return;
+    }
+    final pid = _personId;
+    final p = pid == null ? null : _owners.byId(pid);
+    var nominal = 0;
+    if (p != null) {
+      nominal = p.nominalMinorAt(_date);
+      if (nominal <= 0 && p.holdings.isNotEmpty) {
+        nominal = p.holdings.last.nominalMinor;
+      }
+    }
+    _nominalCtl.text = nominal > 0 ? (nominal / 100).toStringAsFixed(2) : '';
   }
 
   Future<void> _pickDate() async {
@@ -462,7 +604,12 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       firstDate: DateTime(2000),
       lastDate: DateTime.now(),
     );
-    if (d != null && mounted) setState(() => _date = d);
+    if (d != null && mounted) {
+      setState(() {
+        _date = d;
+        _prefillNominal();
+      });
+    }
   }
 
   Future<void> _save() async {
@@ -477,6 +624,34 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       setState(() => _error = 'Enter the amount as a number.');
       return;
     }
+
+    // Number of shares and nominal value: required for an allotment, optional
+    // for money for shares (used only when a number of shares is typed).
+    var shareCount = 0;
+    var nominalMinor = 0;
+    if (FundKind.usesShareCount(kind)) {
+      final countText = _countCtl.text.trim();
+      if (kind == FundKind.allotDeposit || countText.isNotEmpty) {
+        final c = _countOf(countText);
+        if (c == null || c <= 0) {
+          setState(() => _error = 'Enter the number of shares as a whole number.');
+          return;
+        }
+        final n = _minorOf(_nominalCtl.text);
+        if (n == null || n <= 0) {
+          setState(() => _error = 'Enter the nominal value of one share.');
+          return;
+        }
+        shareCount = c;
+        nominalMinor = n;
+      }
+    }
+
+    if (kind == FundKind.dividendDeclared && _declareAll) {
+      await _saveDeclareAll(amount);
+      return;
+    }
+
     setState(() {
       _error = null;
       _saving = true;
@@ -495,6 +670,8 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       loanId: kind == FundKind.loanRepayment ? (_loanId ?? '') : '',
       categoryId: FundKind.needsExpense(kind) ? (_categoryId ?? '') : '',
       treatment: FundKind.needsExpense(kind) ? (_treatment ?? '') : '',
+      shareCount: shareCount,
+      nominalMinor: nominalMinor,
     ));
     if (!mounted) return;
     if (!r.ok) {
@@ -505,6 +682,83 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       return;
     }
     Navigator.of(context).pop(r);
+  }
+
+  /// Saves one declared dividend per shareholder, split by shares held on the
+  /// date. All are saved or none.
+  Future<void> _saveDeclareAll(double amount) async {
+    setState(() {
+      _error = null;
+      _saving = true;
+    });
+    final r = await _funds.declareToAllShareholders(
+      date: _date,
+      amount: amount,
+      note: _noteCtl.text,
+    );
+    if (!mounted) return;
+    if (!r.ok) {
+      setState(() {
+        _saving = false;
+        _error = r.error;
+      });
+      return;
+    }
+    final n = r.ids.length;
+    Navigator.of(context).pop(FundSaveResult.saved(
+      r.ids.first,
+      warning: 'Dividend declared to $n shareholder${n == 1 ? '' : 's'}, '
+          'split by shares held on ${ymd(_date)}.',
+    ));
+  }
+
+  /// For "declare to all shareholders": each shareholder's shares on the date
+  /// and their part of the amount typed.
+  Widget _declareAllPreview() {
+    final amount = _minorOf(_amountCtl.text);
+    final small = Theme.of(context).textTheme.bodySmall;
+    final shareFmt = NumberFormat('#,##0');
+    final day = onlyDate(_date);
+    final holders = [
+      for (final p in _owners.all())
+        if (p.sharesAt(day) > 0) p,
+    ];
+    if (holders.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Text(
+          'No one holds shares on ${ymd(_date)} in the people register.',
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+      );
+    }
+    final parts = amount == null || amount <= 0
+        ? const <String, int>{}
+        : _funds.dividendPartsByShares(_date, amount / 100);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Split by shares held on ${ymd(_date)}:', style: small),
+          for (final p in holders)
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${p.name} (${shareFmt.format(p.sharesAt(day))} shares)',
+                    style: small,
+                  ),
+                ),
+                Text(
+                  parts.containsKey(p.id) ? _money(parts[p.id]!) : '-',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+        ],
+      ),
+    );
   }
 
   /// Which loan a repayment is for. Shown once a person is chosen and that
@@ -537,11 +791,118 @@ class _AddFundDialogState extends State<_AddFundDialog> {
     );
   }
 
+  /// For an allotment, what the person has deposited and not yet allotted on
+  /// the entry date; for a dividend payment, what is declared and not yet
+  /// paid. Shown in red when the amount typed is more. The repository refuses
+  /// such an entry on save.
+  Widget _balanceLine() {
+    final kind = _kind;
+    final pid = _personId;
+    if (pid == null || pid.isEmpty) return const SizedBox.shrink();
+    final String label;
+    final int balance;
+    if (kind == FundKind.allotDeposit) {
+      label = 'Deposit held, not yet allotted, on ${ymd(_date)}';
+      balance = depositBalanceMinor(_funds.all(), pid, asOf: _date);
+    } else if (kind == FundKind.dividendPaid) {
+      label = 'Dividend declared and still owed on ${ymd(_date)}';
+      balance = dividendPayableMinor(_funds.all(), pid, asOf: _date);
+    } else {
+      return const SizedBox.shrink();
+    }
+    final typed = _minorOf(_amountCtl.text);
+    final over = typed != null && typed > balance;
+    final errColor = Theme.of(context).colorScheme.error;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Text(
+        over
+            ? '$label: ${_money(balance)}. The amount is more than this.'
+            : '$label: ${_money(balance)}.',
+        style: TextStyle(
+          color: over ? errColor : null,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  /// Number of shares and nominal value, with a live split of the amount into
+  /// share capital and share premium.
+  List<Widget> _shareFields(String kind) {
+    final mustHave = kind == FundKind.allotDeposit;
+    final amount = _minorOf(_amountCtl.text);
+    final count = _countOf(_countCtl.text);
+    final nominal = _minorOf(_nominalCtl.text);
+    Widget? preview;
+    if (amount != null &&
+        amount > 0 &&
+        count != null &&
+        count > 0 &&
+        nominal != null &&
+        nominal > 0) {
+      final capital = count * nominal;
+      final errColor = Theme.of(context).colorScheme.error;
+      preview = capital > amount
+          ? Text(
+              'Share capital (${_money(capital)}) is more than the amount. '
+              'Check the number of shares and the nominal value.',
+              style: TextStyle(color: errColor),
+            )
+          : Text(
+              'Share capital ${_money(capital)} · '
+              'Share premium ${_money(amount - capital)}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            );
+    } else if (!mustHave && _countCtl.text.trim().isEmpty) {
+      preview = Text(
+        'Leave the number of shares empty to treat the whole amount as share '
+        'capital.',
+        style: Theme.of(context).textTheme.bodySmall,
+      );
+    }
+    return [
+      TextField(
+        controller: _countCtl,
+        keyboardType: TextInputType.number,
+        decoration: InputDecoration(
+          labelText:
+              mustHave ? 'Number of shares' : 'Number of shares (optional)',
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      TextField(
+        controller: _nominalCtl,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(
+          labelText: 'Nominal value of one share',
+          prefixText: widget.symbol.isEmpty ? null : '${widget.symbol} ',
+          helperText: 'Filled from the people register when it has one.',
+        ),
+        onChanged: (_) => setState(() => _nominalEdited = true),
+      ),
+      if (preview != null)
+        Padding(padding: const EdgeInsets.only(top: 8), child: preview),
+    ];
+  }
+
+  String _amountLabel(String? kind) {
+    if (kind == FundKind.nonCashAsset) return 'Value';
+    if (kind == FundKind.dividendDeclared && _declareAll) {
+      return 'Total dividend declared';
+    }
+    if (kind == FundKind.allotDeposit) return 'Amount allotted from the deposit';
+    if (kind == FundKind.dividendDeclared) return 'Dividend declared';
+    return 'Amount';
+  }
+
   @override
   Widget build(BuildContext context) {
     final kind = _kind;
     final people = _peopleFor(kind);
-    final showPerson = kind != null && kind != FundKind.outsideGrant;
+    final declareAll = kind == FundKind.dividendDeclared && _declareAll;
+    final showPerson =
+        kind != null && kind != FundKind.outsideGrant && !declareAll;
     return AlertDialog(
       title: const Text('Add entry'),
       content: SingleChildScrollView(
@@ -554,7 +915,7 @@ class _AddFundDialogState extends State<_AddFundDialog> {
               isExpanded: true,
               decoration: const InputDecoration(labelText: 'What is it?'),
               items: [
-                for (final k in FundKind.allowedFor(widget.type))
+                for (final k in FundKind.acceptedFor(widget.type))
                   DropdownMenuItem(
                       value: k, child: Text(FundKind.label(k, widget.type))),
               ],
@@ -563,6 +924,10 @@ class _AddFundDialogState extends State<_AddFundDialog> {
                 _personId = null;
                 _loanId = null;
                 _error = null;
+                _countCtl.clear();
+                _nominalCtl.clear();
+                _nominalEdited = false;
+                _declareAll = false;
               }),
             ),
             if (kind != null)
@@ -572,6 +937,20 @@ class _AddFundDialogState extends State<_AddFundDialog> {
                     style: Theme.of(context).textTheme.bodySmall),
               ),
             const SizedBox(height: 8),
+            if (kind == FundKind.dividendDeclared)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Declare to all shareholders'),
+                subtitle: const Text(
+                    'Split by shares held on the date. One entry is saved per '
+                    'shareholder.'),
+                value: _declareAll,
+                onChanged: (v) => setState(() {
+                  _declareAll = v;
+                  _personId = null;
+                  _error = null;
+                }),
+              ),
             OutlinedButton.icon(
               onPressed: _pickDate,
               icon: const Icon(Icons.event),
@@ -581,9 +960,10 @@ class _AddFundDialogState extends State<_AddFundDialog> {
               controller: _amountCtl,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: InputDecoration(
-                labelText: kind == FundKind.nonCashAsset ? 'Value' : 'Amount',
+                labelText: _amountLabel(kind),
                 prefixText: widget.symbol.isEmpty ? null : '${widget.symbol} ',
               ),
+              onChanged: (_) => setState(() {}),
             ),
             if (showPerson)
               DropdownButtonFormField<String>(
@@ -600,9 +980,15 @@ class _AddFundDialogState extends State<_AddFundDialog> {
                 onChanged: (v) => setState(() {
                   _personId = v;
                   _loanId = null;
+                  _prefillNominal();
                 }),
               ),
+            if (declareAll) _declareAllPreview(),
             if (kind == FundKind.loanRepayment) _loanPicker(),
+            if (kind == FundKind.allotDeposit || kind == FundKind.dividendPaid)
+              _balanceLine(),
+            if (kind != null && FundKind.usesShareCount(kind))
+              ..._shareFields(kind),
             if (kind != null && FundKind.needsExpense(kind)) ...[
               DropdownButtonFormField<String>(
                 key: const ValueKey('expense_category'),

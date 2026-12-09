@@ -505,3 +505,45 @@ List<FloatEntry> fundFloatEntries(
             (moneyIn ? FundKind.isMoneyIn(e.kind) : FundKind.isMoneyOut(e.kind)))
           FloatEntry(date: e.date, amountMinor: e.amountMinor, voided: e.isVoided),
     ];
+
+// ---- declaring one dividend to every shareholder ------------------------------
+
+/// Splits [totalMinor] between people in proportion to the shares each holds
+/// ([sharesByPerson], person id to shares). Each person first gets the whole
+/// kobo below their exact part; the kobo left over then go one each to the
+/// largest remainders, ties to the person listed first. The parts always add
+/// up to [totalMinor] exactly. People with no shares are left out. Returns an
+/// empty map when no one holds shares or [totalMinor] is not above zero. The
+/// result keeps the order of [sharesByPerson].
+Map<String, int> splitByShares(int totalMinor, Map<String, int> sharesByPerson) {
+  final holders = <String, int>{
+    for (final e in sharesByPerson.entries)
+      if (e.value > 0) e.key: e.value,
+  };
+  if (totalMinor <= 0 || holders.isEmpty) return {};
+  // BigInt: kobo x shares can pass the 64-bit limit for large figures.
+  final total = BigInt.from(totalMinor);
+  final allShares =
+      holders.values.fold<BigInt>(BigInt.zero, (a, s) => a + BigInt.from(s));
+  final parts = <String, int>{};
+  final remainders = <String, BigInt>{};
+  var given = 0;
+  for (final e in holders.entries) {
+    final scaled = total * BigInt.from(e.value);
+    final part = (scaled ~/ allShares).toInt();
+    parts[e.key] = part;
+    remainders[e.key] = scaled.remainder(allShares);
+    given += part;
+  }
+  final order = holders.keys.toList();
+  final byRemainder = [...order]..sort((a, b) {
+      final c = remainders[b]!.compareTo(remainders[a]!);
+      return c != 0 ? c : order.indexOf(a).compareTo(order.indexOf(b));
+    });
+  var left = totalMinor - given;
+  for (var i = 0; left > 0; i++, left--) {
+    final id = byRemainder[i % byRemainder.length];
+    parts[id] = parts[id]! + 1;
+  }
+  return parts;
+}

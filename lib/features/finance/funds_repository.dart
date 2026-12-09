@@ -90,6 +90,28 @@ class FundSaveResult {
   bool get ok => error == null;
 }
 
+/// The outcome of declaring one dividend to every shareholder.
+class DeclareAllResult {
+  /// A message for the user, or null when every part was saved.
+  final String? error;
+
+  /// The entries saved, one per shareholder.
+  final List<String> ids;
+
+  /// Each shareholder's part in minor units, person id to amount, in the
+  /// order of the people register.
+  final Map<String, int> partsMinor;
+
+  const DeclareAllResult.failed(String message)
+      : error = message,
+        ids = const [],
+        partsMinor = const {};
+
+  const DeclareAllResult.saved(this.ids, this.partsMinor) : error = null;
+
+  bool get ok => error == null;
+}
+
 /// Reads and writes Director/Shareholder Funds entries. Uses only the `hive`
 /// package and the other finance repositories, so it can be tested directly.
 ///
@@ -634,6 +656,80 @@ class FundsRepository {
           'Could not save the entry. Please try again.');
     }
     return FundSaveResult.saved(id, warning: warning);
+  }
+
+  /// The parts a dividend of [amount] declared on [date] would give each
+  /// shareholder, by the shares each holds on that date in the people
+  /// register. Person id to minor units; empty when no one holds shares.
+  /// Nothing is saved.
+  Map<String, int> dividendPartsByShares(DateTime date, double amount) {
+    if (!amount.isFinite) return {};
+    final day = dateOnly(date);
+    return splitByShares((amount * 100).round(), {
+      for (final p in OwnersRepository.instance.all())
+        if (p.sharesAt(day) > 0) p.id: p.sharesAt(day),
+    });
+  }
+
+  /// Declares one dividend of [amount] to every person who holds shares on
+  /// [date], split by the shares each holds then (see [splitByShares]), saved
+  /// as one "Dividend declared" entry per shareholder. All the parts are
+  /// checked together first; if one cannot be saved, none is kept.
+  Future<DeclareAllResult> declareToAllShareholders({
+    required DateTime date,
+    required double amount,
+    String note = '',
+    DateTime? now,
+  }) async {
+    if (box == null) return const DeclareAllResult.failed(_unavailable);
+    final type = BusinessProfileRepository.instance.profile.type;
+    if (type != BusinessType.limited) {
+      return const DeclareAllResult.failed(
+          'Only a limited company declares dividends to shareholders.');
+    }
+    if (!amount.isFinite || (amount * 100).round() <= 0) {
+      return const DeclareAllResult.failed('Enter an amount above zero.');
+    }
+    final parts = dividendPartsByShares(date, amount);
+    if (parts.isEmpty) {
+      return DeclareAllResult.failed(
+          'No one holds shares on ${ymd(dateOnly(date))}. Record the '
+          'shareholdings in the people register first.');
+    }
+    if (parts.values.any((v) => v <= 0)) {
+      return DeclareAllResult.failed(
+          'The amount is too small to split between ${parts.length} '
+          'shareholders.');
+    }
+    final owners = OwnersRepository.instance;
+    final ids = parts.keys.toList();
+    final drafts = [
+      for (final id in ids)
+        FundDraft(
+          kind: FundKind.dividendDeclared,
+          date: date,
+          amount: parts[id]! / 100,
+          personId: id,
+          note: note,
+        ),
+    ];
+    final problem = checkBatch(drafts, now: now);
+    if (problem != null) {
+      final name = owners.byId(ids[problem.index])?.name ?? 'A shareholder';
+      return DeclareAllResult.failed('$name: ${problem.message}');
+    }
+    final saved = <String>[];
+    for (var i = 0; i < drafts.length; i++) {
+      final r = await add(drafts[i], now: now);
+      if (!r.ok) {
+        await discardEntries(saved);
+        final name = owners.byId(ids[i])?.name ?? 'A shareholder';
+        return DeclareAllResult.failed(
+            '$name: ${r.error} Nothing was saved.');
+      }
+      saved.add(r.id!);
+    }
+    return DeclareAllResult.saved(saved, parts);
   }
 
   /// Checks several drafts together without saving anything, for a caller
