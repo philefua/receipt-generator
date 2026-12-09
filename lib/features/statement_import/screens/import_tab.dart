@@ -660,7 +660,7 @@ class _StatementImportTabState extends State<StatementImportTab>
       if (cashDeposits > 0)
         '$cashDeposits cash ${cashDeposits == 1 ? 'deposit' : 'deposits'}',
       if (ownerPayments > 0)
-        '$ownerPayments owner ${ownerPayments == 1 ? 'payment' : 'payments'}',
+        '$ownerPayments owner funds ${ownerPayments == 1 ? 'entry' : 'entries'}',
     ];
     if (parts.length <= 2) return parts.join(' and ');
     return '${parts.sublist(0, parts.length - 1).join(', ')} and ${parts.last}';
@@ -740,8 +740,9 @@ class _StatementImportTabState extends State<StatementImportTab>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: Text('Post ${s.selectedRows + s.cashDepositRows} '
-              '${s.selectedRows + s.cashDepositRows == 1 ? 'row' : 'rows'}?'),
+          title: Text(
+              'Post ${s.selectedRows + s.cashDepositRows + s.ownerReceiptRows} '
+              '${s.selectedRows + s.cashDepositRows + s.ownerReceiptRows == 1 ? 'row' : 'rows'}?'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -750,7 +751,8 @@ class _StatementImportTabState extends State<StatementImportTab>
                 if (s.repaymentRows == 0 &&
                     s.pettyCashRows == 0 &&
                     s.cashDepositRows == 0 &&
-                    s.ownerPaymentRows == 0)
+                    s.ownerPaymentRows == 0 &&
+                    s.ownerReceiptRows == 0)
                   Text('${fmt(s.selectedTotal)} will be saved as expenses.')
                 else ...[
                   if (expensePart > 0.004)
@@ -781,6 +783,21 @@ class _StatementImportTabState extends State<StatementImportTab>
                     if (drawsOnPettyCash(selected))
                       Text(
                         'Choose the bank account the money left, not Cash.',
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                  ],
+                  if (s.ownerReceiptRows > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('${fmt(s.ownerReceiptTotal)} from an owner will be '
+                        'saved in Director/Shareholder Funds, into the bank '
+                        'account chosen below. It is not income, so profit '
+                        'does not change.'),
+                    if (drawsOnPettyCash(selected))
+                      Text(
+                        'Choose the bank account the money went into, not Cash.',
                         style: TextStyle(
                           color: Theme.of(ctx).colorScheme.error,
                           fontWeight: FontWeight.w600,
@@ -855,7 +872,9 @@ class _StatementImportTabState extends State<StatementImportTab>
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: ((s.cashDepositRows > 0 || s.ownerPaymentRows > 0) &&
+              onPressed: ((s.cashDepositRows > 0 ||
+                          s.ownerPaymentRows > 0 ||
+                          s.ownerReceiptRows > 0) &&
                       drawsOnPettyCash(selected))
                   ? null
                   : () => Navigator.of(ctx).pop(selected),
@@ -877,13 +896,16 @@ class _StatementImportTabState extends State<StatementImportTab>
         topUps: result.topUpCount,
         cashDeposits: result.cashDepositCount,
         ownerPayments: result.fundEntryCount);
-    final onlyDeposits = result.cashDepositCount > 0 &&
-        result.expenseCount +
-                result.repaymentCount +
-                result.topUpCount +
-                result.fundEntryCount ==
-            0;
-    final shown = onlyDeposits ? result.cashDepositTotal : result.total;
+    // With no ticked money out, show what came in instead of zero.
+    final onlyCredits = result.expenseCount +
+            result.repaymentCount +
+            result.topUpCount +
+            result.fundEntryCount -
+            result.ownerReceiptCount ==
+        0;
+    final shown = onlyCredits
+        ? result.cashDepositTotal + result.ownerReceiptTotal
+        : result.total;
     final done = 'Posted ${result.count} '
         '${result.count == 1 ? 'row' : 'rows'} (${fmt(shown)}) as '
         '$what. You can undo this import from the start screen.';
@@ -1390,18 +1412,23 @@ class _StatementImportTabState extends State<StatementImportTab>
   Widget _leftOutTile(BuildContext context, LeftOutRow r,
       String Function(double) fmt, DateFormat dayFmt) {
     final tappable = r.canBeDeposit || r.cashDeposit;
-    final reason = r.cashDeposit
-        ? 'Cash deposit (cash banked, not income)'
-        : r.canBeDeposit
-            ? '${r.reason}, tap if this is cash you banked'
-            : r.reason;
+    final owner = r.ownerIn;
+    final reason = owner != null
+        ? _receiptLine(owner)
+        : r.cashDeposit
+            ? 'Cash deposit (cash banked, not income)'
+            : r.canBeDeposit
+                ? '${r.reason}, tap if this is banked cash or owner money'
+                : r.reason;
     return ListTile(
       dense: true,
       leading: Padding(
         padding: const EdgeInsets.only(left: 12),
-        child: Icon(r.cashDeposit
-            ? Icons.account_balance_outlined
-            : Icons.remove_circle_outline),
+        child: Icon(owner != null
+            ? Icons.person_outline
+            : r.cashDeposit
+                ? Icons.account_balance_outlined
+                : Icons.remove_circle_outline),
       ),
       title: Text(r.title, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text('$reason \u00B7 ${dayFmt.format(r.date)}'
@@ -1442,9 +1469,9 @@ class _StatementImportTabState extends State<StatementImportTab>
                     'cash that you paid into the bank. Cash taken out of the '
                     'float is not income (the sale was already counted when '
                     'the customer paid) and not an expense, so profit does not '
-                    'change. A customer paying by transfer, money you put in '
-                    'yourself, or a loan is not a cash deposit: leave those '
-                    'alone.'),
+                    'change. A customer paying by transfer or an outside loan '
+                    'is not a cash deposit: leave those alone. For money from '
+                    'an owner, use the button for that below.'),
                 const SizedBox(height: 12),
                 if (!r.cashDeposit)
                   FilledButton.icon(
@@ -1463,12 +1490,53 @@ class _StatementImportTabState extends State<StatementImportTab>
                     },
                     child: const Text('Not a cash deposit'),
                   ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _openReceipt(r, fmt);
+                  },
+                  icon: const Icon(Icons.person_outline),
+                  label: Text(r.ownerIn == null
+                      ? 'Money from an owner'
+                      : 'Change owner money'),
+                ),
+                if (r.ownerIn != null)
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      _c.setOwnerReceipt(r, null);
+                    },
+                    child: const Text('Not money from an owner'),
+                  ),
               ],
             ),
           ),
         );
       },
     );
+  }
+
+  /// One line saying how a credit from an owner was classified.
+  String _receiptLine(OwnerClass c) {
+    final type = BusinessProfileRepository.instance.profile.type;
+    final who = OwnersRepository.instance.byId(c.personId)?.name;
+    return '${FundKind.label(c.kind, type)}'
+        '${who == null ? '' : ' from $who'} (not income)';
+  }
+
+  Future<void> _openReceipt(
+      LeftOutRow r, String Function(double) fmt) async {
+    final picked = await showModalBottomSheet<OwnerClass>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => _OwnerReceiptSheet(
+        row: r,
+        fmt: fmt,
+        suggestedPersonId: _c.personMatching(r.txn.counterparty),
+      ),
+    );
+    if (picked != null && mounted) _c.setOwnerReceipt(r, picked);
   }
 
   Widget _summaryBar(BuildContext context, String Function(double) fmt) {
@@ -1506,6 +1574,7 @@ class _StatementImportTabState extends State<StatementImportTab>
                       'Unticked ${s.skippedRows} \u00B7 Flagged ${s.flaggedRows}'
                       ' \u00B7 Left out ${s.leftOutRows}'
                       '${s.cashDepositRows == 0 ? '' : ' \u00B7 Cash deposits ${s.cashDepositRows}'}'
+                      '${s.ownerReceiptRows == 0 ? '' : ' \u00B7 Owner money in ${s.ownerReceiptRows}'}'
                       '${s.alreadyPostedRows == 0 ? '' : ' \u00B7 Already posted ${s.alreadyPostedRows}'}'
                       '${check.isEmpty ? '' : ' \u00B7 $check'}',
                       style: theme.textTheme.bodySmall,
@@ -1915,6 +1984,136 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
                   ),
                 ),
               ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Asks what a credit from an owner was, and who paid it.
+class _OwnerReceiptSheet extends StatefulWidget {
+  final LeftOutRow row;
+  final String Function(double) fmt;
+  final String? suggestedPersonId;
+
+  const _OwnerReceiptSheet({
+    required this.row,
+    required this.fmt,
+    this.suggestedPersonId,
+  });
+
+  @override
+  State<_OwnerReceiptSheet> createState() => _OwnerReceiptSheetState();
+}
+
+class _OwnerReceiptSheetState extends State<_OwnerReceiptSheet> {
+  late final String _type = BusinessProfileRepository.instance.profile.type;
+  late final List<String> _kinds = [
+    for (final k in OwnerClass.incomingKinds)
+      if (FundKind.allowedFor(_type).contains(k)) k,
+  ];
+  late String? _kind = widget.row.ownerIn?.kind;
+  late String? _personId =
+      widget.row.ownerIn?.personId ?? widget.suggestedPersonId;
+
+  List<OwnerPerson> _people() {
+    final owners = OwnersRepository.instance;
+    if (!owners.isReady) return const [];
+    return [
+      for (final p in owners.active())
+        if ((_kind != FundKind.shares || p.hasRole(OwnerRole.shareholder)) &&
+            (_kind != FundKind.advanceReturned ||
+                p.hasRole(OwnerRole.director)))
+          p,
+    ];
+  }
+
+  /// True when owner funds already holds money in of the same amount within
+  /// three days, which may be this credit typed in by hand.
+  bool _maybeEntered() => FundsRepository.instance.all().any((e) =>
+      !e.isVoided &&
+      FundKind.isMoneyIn(e.kind) &&
+      e.amountMinor == (widget.row.amount * 100).round() &&
+      e.date.difference(widget.row.date).inDays.abs() <= 3);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final kind = _kind;
+    final people = _people();
+    final person = people.any((p) => p.id == _personId) ? _personId : null;
+    final ready =
+        kind != null && (person != null || kind == FundKind.undecided);
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Money from an owner', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text('${widget.row.title} \u00B7 ${widget.fmt(widget.row.amount)}'
+                ' \u00B7 ${DateFormat('d MMM yyyy').format(widget.row.date)}'),
+            const SizedBox(height: 8),
+            const Text('This is not income. It is saved in '
+                'Director/Shareholder Funds when you post.'),
+            if (_maybeEntered())
+              Text(
+                'Owner funds already has money in of this amount near this '
+                'date. If it is the same money, do not add it again.',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
+            const SizedBox(height: 12),
+            if (_kinds.isEmpty)
+              const Text('Choose and save the business type first.')
+            else
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final k in _kinds)
+                    ChoiceChip(
+                      label: Text(FundKind.label(k, _type)),
+                      selected: k == kind,
+                      onSelected: (_) => setState(() => _kind = k),
+                    ),
+                ],
+              ),
+            if (kind != null) ...[
+              Text(FundKind.help(kind), style: theme.textTheme.bodySmall),
+              const SizedBox(height: 12),
+              if (people.isEmpty)
+                const Text('No one suitable is in the people register.')
+              else
+                DropdownButtonFormField<String>(
+                  key: ValueKey('from_$kind'),
+                  initialValue: person,
+                  decoration: InputDecoration(
+                    labelText: kind == FundKind.undecided
+                        ? 'From (optional)'
+                        : 'From',
+                    border: const OutlineInputBorder(),
+                  ),
+                  items: [
+                    for (final p in people)
+                      DropdownMenuItem(value: p.id, child: Text(p.name)),
+                  ],
+                  onChanged: (v) => setState(() => _personId = v),
+                ),
+            ],
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: !ready
+                  ? null
+                  : () => Navigator.of(context)
+                      .pop(OwnerClass(kind: kind, personId: person ?? '')),
+              child: const Text('Use this'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
             ),
           ],
         ),

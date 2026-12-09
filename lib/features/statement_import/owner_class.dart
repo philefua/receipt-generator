@@ -35,6 +35,16 @@ class OwnerClass {
     FundKind.drawings,
   ];
 
+  /// What money received from an owner can be (a credit on the statement).
+  static const List<String> incomingKinds = [
+    FundKind.directorLoan,
+    FundKind.shares,
+    FundKind.capital,
+    FundKind.ownerGrant,
+    FundKind.undecided,
+    FundKind.advanceReturned,
+  ];
+
   @override
   bool operator ==(Object other) =>
       other is OwnerClass &&

@@ -557,6 +557,18 @@ class FundsRepository {
       );
       pending.add(entry);
 
+      if (d.kind == FundKind.advanceReturned) {
+        final bad =
+            firstNegativeAdvanceDate([...existing, ...pending], entry.personId);
+        if (bad != null) {
+          final name = owners.byId(entry.personId)?.name ?? 'this person';
+          return (
+            index: i,
+            message: '$name does not owe the business that much on ${ymd(bad)}.',
+          );
+        }
+      }
+
       if (d.kind == FundKind.loanRepayment) {
         final options = ownerLoansFor(entry.personId);
         var target = d.loanId.trim();

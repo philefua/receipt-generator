@@ -53,6 +53,10 @@ class PostResult {
   final int cashDepositCount;
   final double cashDepositTotal;
 
+  /// Credits saved as money from an owner (part of [fundEntryCount]).
+  final int ownerReceiptCount;
+  final double ownerReceiptTotal;
+
   /// How many transfers to an owner were saved as Director/Shareholder Funds
   /// entries, and their total. They are not expenses.
   final int fundEntryCount;
@@ -68,6 +72,8 @@ class PostResult {
         topUpCount = 0,
         cashDepositCount = 0,
         cashDepositTotal = 0,
+        ownerReceiptCount = 0,
+        ownerReceiptTotal = 0,
         fundEntryCount = 0,
         fundEntryTotal = 0;
 
@@ -80,6 +86,8 @@ class PostResult {
     this.topUpCount = 0,
     this.cashDepositCount = 0,
     this.cashDepositTotal = 0,
+    this.ownerReceiptCount = 0,
+    this.ownerReceiptTotal = 0,
     this.fundEntryCount = 0,
     this.fundEntryTotal = 0,
   }) : error = null;
@@ -283,6 +291,12 @@ String cashDepositNoteFor(LeftOutRow l) {
   return text.length <= 200 ? text : text.substring(0, 200);
 }
 
+/// The note saved with money from an owner taken from a statement credit.
+String ownerReceiptNoteFor(LeftOutRow l) {
+  final text = 'Bank import: money in, ${l.title.trim()}';
+  return text.length <= 200 ? text : text.substring(0, 200);
+}
+
 /// The active loans a repayment can be linked to. Loans from an owner are
 /// left out: they are repaid in Director/Shareholder Funds, which keeps the
 /// owner's balance in step with the Loans list.
@@ -435,6 +449,10 @@ class ImportReviewController extends ChangeNotifier {
   /// review only.
   final Map<String, OwnerClass> _ownerClasses = {};
 
+  /// Bank credits marked as money from an owner, by [ParsedTxn.index]. Kept
+  /// for this review only.
+  final Map<int, OwnerClass> _ownerReceipts = {};
+
   /// Active loans, read again on every rebuild of the review.
   List<LoanChoice> _loans = const [];
 
@@ -468,7 +486,9 @@ class ImportReviewController extends ChangeNotifier {
   String? get postBlocker {
     if (_parsed == null) return 'Open a statement first.';
     final s = summary;
-    if (s.selectedRows == 0 && s.cashDepositRows == 0) {
+    if (s.selectedRows == 0 &&
+        s.cashDepositRows == 0 &&
+        s.ownerReceiptRows == 0) {
       return 'Tick the rows you want to post.';
     }
     if (s.ownerPendingRows > 0) {
@@ -566,6 +586,7 @@ class ImportReviewController extends ChangeNotifier {
     _pettyCashRows.clear();
     _cashDepositIndexes.clear();
     _ownerClasses.clear();
+    _ownerReceipts.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
 
@@ -591,6 +612,7 @@ class ImportReviewController extends ChangeNotifier {
     _pettyCashRows.clear();
     _cashDepositIndexes.clear();
     _ownerClasses.clear();
+    _ownerReceipts.clear();
     _flaggedOnly = false;
     _showLeftOut = false;
     _notify();
@@ -655,6 +677,7 @@ class ImportReviewController extends ChangeNotifier {
       pettyCashRows: _pettyCashRows,
       cashDepositIndexes: _cashDepositIndexes,
       ownerClasses: _ownerClasses,
+      ownerReceipts: _ownerReceipts,
     );
     _review = ReviewBuild([
       for (final r in _review.rows)
@@ -815,7 +838,23 @@ class ImportReviewController extends ChangeNotifier {
     if (on) {
       if (!row.canBeDeposit) return;
       _cashDepositIndexes.add(row.txn.index);
+      _ownerReceipts.remove(row.txn.index);
     } else {
+      _cashDepositIndexes.remove(row.txn.index);
+    }
+    _recompute();
+  }
+
+  /// Marks a bank credit as money from an owner, or takes the mark off when
+  /// [cls] is null. A credit is either this or a cash deposit, never both.
+  void setOwnerReceipt(LeftOutRow row, OwnerClass? cls) {
+    if (cls == null) {
+      _ownerReceipts.remove(row.txn.index);
+    } else {
+      if (!row.canBeDeposit || !OwnerClass.incomingKinds.contains(cls.kind)) {
+        return;
+      }
+      _ownerReceipts[row.txn.index] = cls;
       _cashDepositIndexes.remove(row.txn.index);
     }
     _recompute();
@@ -863,8 +902,10 @@ class ImportReviewController extends ChangeNotifier {
   /// The person from the people register whose name matches the payee of a
   /// transfer to an owner, for the classify screen to preselect. Null when no
   /// one matches or more than one does.
-  String? suggestedOwnerPersonId(ReviewRow row) {
-    final payee = row.payee;
+  String? suggestedOwnerPersonId(ReviewRow row) => personMatching(row.payee);
+
+  /// The one active person whose name matches [payee], or null.
+  String? personMatching(String? payee) {
     if (payee == null || payee.trim().isEmpty) return null;
     final owners = OwnersRepository.instance;
     if (!owners.isReady) return null;
@@ -947,7 +988,26 @@ class ImportReviewController extends ChangeNotifier {
         for (final r in rows)
           if (r.ownerClass != null) r,
       ];
+      // Credits marked as money from an owner: funds entries into the bank.
+      final receiptRows = [
+        for (final l in _review.leftOut)
+          if (l.ownerIn != null && !l.alreadyPosted) l,
+      ];
       String? fundAccountId;
+      if (receiptRows.isNotEmpty) {
+        if (drawsOnPettyCash(paidFrom)) {
+          return const PostResult.failed(
+              'Money from an owner on a statement went into the bank account. '
+              'Choose it under "Paid from" instead of Cash.');
+        }
+        fundAccountId = _resolveFundAccount(paidFrom);
+        if (fundAccountId == null) {
+          return const PostResult.failed(
+              'Owner money needs one of your bank accounts. Add the account '
+              'under Bank accounts, with the same name as the "Paid from" '
+              'choice, then post again.');
+        }
+      }
       if (ownerRows.isNotEmpty) {
         if (drawsOnPettyCash(paidFrom)) {
           return const PostResult.failed(
@@ -1059,6 +1119,19 @@ class ImportReviewController extends ChangeNotifier {
         fundAt.add(null);
       }
 
+      // Owner money in comes after the owner payments in the same list.
+      final receiptStart = fundDrafts.length;
+      for (final l in receiptRows) {
+        fundDrafts.add(FundDraft(
+          kind: l.ownerIn!.kind,
+          date: l.date,
+          amount: l.txn.credit,
+          personId: l.ownerIn!.personId,
+          accountId: fundAccountId!,
+          note: ownerReceiptNoteFor(l),
+        ));
+      }
+
       // Credits marked as cash deposits. Each becomes a banked cash-out into
       // the account chosen as "paid from": cash down, bank up, no income.
       final depositRows = [
@@ -1120,7 +1193,10 @@ class ImportReviewController extends ChangeNotifier {
               'read on this device.');
         }
         if (bad != null) {
-          return PostResult.failed('${ownerRows[bad.index].title}: ${bad.message}');
+          final title = bad.index < receiptStart
+              ? ownerRows[bad.index].title
+              : receiptRows[bad.index - receiptStart].title;
+          return PostResult.failed('$title: ${bad.message}');
         }
       }
 
@@ -1359,6 +1435,14 @@ class ImportReviewController extends ChangeNotifier {
         final txn = byIndex[depositRows[i].txn.index];
         if (txn != null) entries.add(MapEntry(txn, cashOutIds[i]));
       }
+      var receiptKobo = 0;
+      for (var i = 0; i < receiptRows.length; i++) {
+        final txn = byIndex[receiptRows[i].txn.index];
+        if (txn != null) {
+          entries.add(MapEntry(txn, fundIds[receiptStart + i]));
+        }
+        receiptKobo += (receiptRows[i].txn.credit * 100).round();
+      }
       var depositKobo = 0;
       for (final l in depositRows) {
         depositKobo += (l.txn.credit * 100).round();
@@ -1384,7 +1468,7 @@ class ImportReviewController extends ChangeNotifier {
         ownerKobo += (r.amount * 100).round();
       }
       final result = PostResult.posted(
-        count: rows.length + depositRows.length,
+        count: rows.length + depositRows.length + receiptRows.length,
         total: kobo / 100.0,
         historySaved: historySaved,
         expenseCount: expenseIds.length,
@@ -1394,6 +1478,8 @@ class ImportReviewController extends ChangeNotifier {
         cashDepositTotal: depositKobo / 100.0,
         fundEntryCount: fundIds.length,
         fundEntryTotal: ownerKobo / 100.0,
+        ownerReceiptCount: receiptRows.length,
+        ownerReceiptTotal: receiptKobo / 100.0,
       );
       close();
       return result;

@@ -203,6 +203,74 @@ void main() {
           const OwnerClass(kind: FundKind.directorAdvance, personId: 'p1'));
     }
 
+    Future<LeftOutRow> openCredit() async {
+      await mapRules();
+      final parsed = await c.readFile(
+          'in.csv',
+          _csv([
+            _rows.first,
+            [
+              '11/29/2026 07:00:00 AM',
+              'Received from JANE DOE',
+              '20,000.00',
+              '',
+              'IN1'
+            ],
+          ]));
+      await c.open(
+        fileName: 'in.csv',
+        parsed: parsed,
+        accountKey: _account,
+        role: AccountRole.business,
+        saveRole: true,
+      );
+      return c.review.leftOut.single;
+    }
+
+    test('money from an owner saves a funds entry and can be undone', () async {
+      final credit = await openCredit();
+      c.setOwnerReceipt(credit,
+          const OwnerClass(kind: FundKind.directorLoan, personId: 'p1'));
+      expect(c.summary.ownerReceiptRows, 1);
+      expect(c.canPost, isTrue);
+
+      final res = await c.post(paidFrom: 'Providus');
+      expect(res.ok, isTrue);
+      expect(res.ownerReceiptCount, 1);
+      expect(res.ownerReceiptTotal, 20000);
+      expect(saves, isEmpty);
+      expect(fundSaves.single.kind, FundKind.directorLoan);
+      expect(fundSaves.single.amount, 20000);
+      expect(fundSaves.single.accountId, 'acct_1');
+
+      final batch = ImportLedger(box: ledgerBox, isLive: live.contains)
+          .batches()
+          .single;
+      expect((await c.undoBatch(batch.id)).ok, isTrue);
+      expect(fundVoided, ['fnd_t1']);
+    });
+
+    test('money from an owner cannot be posted to Cash', () async {
+      final credit = await openCredit();
+      c.setOwnerReceipt(
+          credit, const OwnerClass(kind: FundKind.undecided, personId: ''));
+      final res = await c.post(paidFrom: pettyCashPaidFrom);
+      expect(res.ok, isFalse);
+      expect(fundSaves, isEmpty);
+    });
+
+    test('a credit is owner money or a cash deposit, never both', () async {
+      var credit = await openCredit();
+      c.setCashDeposit(credit, true);
+      c.setOwnerReceipt(c.review.leftOut.single,
+          const OwnerClass(kind: FundKind.capital, personId: 'p1'));
+      credit = c.review.leftOut.single;
+      expect(credit.cashDeposit, isFalse);
+      expect(credit.ownerIn, isNotNull);
+      c.setCashDeposit(credit, true);
+      expect(c.review.leftOut.single.ownerIn, isNull);
+    });
+
     test('a transfer to an owner is not suggested as an expense, even with a '
         'payee rule', () async {
       await mapRules();

@@ -193,6 +193,11 @@ class LeftOutRow {
   /// already counted when the customer paid in cash.
   final bool cashDeposit;
 
+  /// The user marked this credit as money from an owner, and said what it was.
+  /// It posts a Director/Shareholder Funds entry and no income. [OwnerClass.
+  /// personId] is empty only for money not yet decided.
+  final OwnerClass? ownerIn;
+
   /// An earlier import already posted this row, and that record is still
   /// there and not voided.
   final bool alreadyPosted;
@@ -201,6 +206,7 @@ class LeftOutRow {
     this.txn,
     this.reason, {
     this.cashDeposit = false,
+    this.ownerIn,
     this.alreadyPosted = false,
   });
 
@@ -265,6 +271,11 @@ class ReviewSummary {
   final int ownerPaymentRows;
   final double ownerPaymentTotal;
 
+  /// Credits marked as money from an owner (not posted before), and their
+  /// total.
+  final int ownerReceiptRows;
+  final double ownerReceiptTotal;
+
   /// Ticked transfers to an owner still waiting to be classified. They block
   /// posting: nothing may be counted as an expense by accident.
   final int ownerPendingRows;
@@ -288,6 +299,8 @@ class ReviewSummary {
     this.ownerPaymentRows = 0,
     this.ownerPaymentTotal = 0,
     this.ownerPendingRows = 0,
+    this.ownerReceiptRows = 0,
+    this.ownerReceiptTotal = 0,
   });
 }
 
@@ -307,7 +320,13 @@ ReviewSummary summarizeReview(ReviewBuild build) {
   var ownerRows = 0;
   var ownerKobo = 0;
   var ownerPending = 0;
+  var receiptRows = 0;
+  var receiptKobo = 0;
   for (final l in build.leftOut) {
+    if (l.ownerIn != null && !l.alreadyPosted) {
+      receiptRows++;
+      receiptKobo += _kobo(l.txn.credit);
+    }
     if (l.cashDeposit && !l.alreadyPosted) {
       depositRows++;
       depositKobo += _kobo(l.txn.credit);
@@ -362,6 +381,8 @@ ReviewSummary summarizeReview(ReviewBuild build) {
     ownerPaymentRows: ownerRows,
     ownerPaymentTotal: _money(ownerKobo),
     ownerPendingRows: ownerPending,
+    ownerReceiptRows: receiptRows,
+    ownerReceiptTotal: _money(receiptKobo),
   );
 }
 
@@ -557,6 +578,7 @@ ReviewBuild buildReview({
   Set<String> pettyCashRows = const {},
   Set<int> cashDepositIndexes = const {},
   Map<String, OwnerClass> ownerClasses = const {},
+  Map<int, OwnerClass> ownerReceipts = const {},
 }) {
   bool usable(String? id) =>
       id != null && id.isNotEmpty && (usableCategoryIds?.contains(id) ?? true);
@@ -671,11 +693,14 @@ ReviewBuild buildReview({
       final posted = alreadyPosted.contains(t.index);
       leftOut.add(LeftOutRow(
         t,
-        posted ? 'Already posted as a cash deposit' : _leftOutReason(t),
+        posted ? 'Already posted' : _leftOutReason(t),
         cashDeposit: !posted &&
             cashDepositIndexes.contains(t.index) &&
             t.isCredit &&
             t.kind == TxnKind.inflow,
+        ownerIn: !posted && t.isCredit && t.kind == TxnKind.inflow
+            ? ownerReceipts[t.index]
+            : null,
         alreadyPosted: posted,
       ));
     }
