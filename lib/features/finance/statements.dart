@@ -3,7 +3,9 @@ import 'fund_math.dart';
 import 'models/fund_entry.dart';
 
 /// Cash flow from the report figures plus what the report does not read:
-/// owner funds and petty cash marked "Other". Owner loans are already in the
+/// owner funds and petty cash marked "Other". Deposits for shares are
+/// financing inflows and dividends paid are financing outflows. Allotments and
+/// dividends declared move no cash, so they are not here. Owner loans are already in the
 /// Loans register, and bill and tax payments are already in [operating].
 ///
 /// [fund] must leave out entries that classify a petty cash cash-out: the
@@ -29,13 +31,15 @@ Map<String, int> cashFlow({
       linkedAdvances;
   final fin = financing +
       fund(FundKind.shares) +
+      fund(FundKind.depositForShares) +
       fund(FundKind.capital) +
       fund(FundKind.ownerGrant) +
       fund(FundKind.outsideGrant) +
       fund(FundKind.undecided) -
       fund(FundKind.expenseRepaid) -
       fund(FundKind.drawings) -
-      fund(FundKind.dividend) +
+      fund(FundKind.dividend) -
+      fund(FundKind.dividendPaid) +
       linkedAdvances;
   final net = operating + inv + fin + notClassified;
   return {

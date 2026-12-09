@@ -16,13 +16,16 @@ import 'legacy_link_repository.dart';
 import 'models/business_profile.dart';
 import 'models/fund_account.dart';
 import 'models/fund_entry.dart';
+import 'models/owner_person.dart';
 import 'models/stock_count.dart';
 import 'obligations.dart';
 import 'opening_balances.dart';
 import 'opening_carry.dart';
+import 'owners_repository.dart';
 import 'petty_cash_math.dart';
 import 'petty_cash_repository.dart';
 import 'reconciliation.dart';
+import 'share_dividend_lines.dart';
 import 'statements.dart';
 import 'report_adapter.dart';
 import 'report_data.dart';
@@ -247,6 +250,11 @@ Position buildPosition(OpeningBalances opening) {
     final owedForExpenses = expenseOwedMinor(inWindow);
     final capitalForExpenses =
         expensePaidMinor(inWindow, FundKind.treatmentCapital);
+    // Share deposits, allotments and dividends declared then paid.
+    final sd = shareDividendLines(funds, start, today);
+    final depositAsLiability = company &&
+        BusinessProfileRepository.instance.profile.depositForSharesAsLiability;
+    final depositForShares = open('share_deposit') + sd.depositsHeldMinor;
 
     final sheet = BalanceSheet({
       ...carried.assets,
@@ -261,14 +269,16 @@ Position buildPosition(OpeningBalances opening) {
         '$t payable': TaxEntry.payable(taxes, t, today) +
             (t == 'VAT' ? vatFromSales : 0),
       'Owed to owners for expenses paid': owedForExpenses,
+      if (company) 'Dividend payable': sd.dividendPayableMinor,
+      if (depositAsLiability) 'Deposit for shares': depositForShares,
       'Outside grants': fund(FundKind.outsideGrant),
       'Funds awaiting classification': fund(FundKind.undecided),
       'Petty cash "Other", not yet explained': other,
     }, {
       company ? 'Share capital' : 'Capital':
-          openingCapital + fund(FundKind.shares) + fund(FundKind.capital),
-      if (company) 'Share premium': open('share_premium'),
-      if (company) 'Deposit for shares': open('share_deposit'),
+          openingCapital + sd.capitalAddedMinor + fund(FundKind.capital),
+      if (company) 'Share premium': open('share_premium') + sd.premiumAddedMinor,
+      if (company && !depositAsLiability) 'Deposit for shares': depositForShares,
       'Capital contributions':
           fund(FundKind.ownerGrant) +
               fund(FundKind.nonCashAsset) +
@@ -280,8 +290,47 @@ Position buildPosition(OpeningBalances opening) {
       'Less drawings and dividends':
           -(fund(FundKind.drawings) +
               fund(FundKind.dividend) +
+              sd.dividendsDeclaredMinor +
               drawingsBooked),
     });
+
+    // Dividends and drawings above what retained earnings can bear.
+    final retainedAfter = [
+      'Retained earnings at start',
+      'Profit since start',
+      'Less undelivered jobs',
+      'Less tax charges',
+      'Less drawings and dividends',
+    ].fold<int>(0, (t, k) => t + (sheet.equity[k] ?? 0));
+    final overRetained = dividendOverRetainedWarning(
+      retainedAfterMinor: retainedAfter,
+      dividendsMinor: fund(FundKind.dividend) + sd.dividendsDeclaredMinor,
+      money: carryMoney,
+    );
+    if (overRetained != null) warnings.add(overRetained);
+
+    // The people register is not changed by an allotment, so check it agrees.
+    if (company) {
+      final owners = OwnersRepository.instance;
+      final register = owners.shareCapitalMinor(asOf: today);
+      final books = sheet.equity['Share capital'] ?? 0;
+      final capitalWarning = shareCapitalRegisterWarning(
+          booksMinor: books, registerMinor: register, money: carryMoney);
+      // Nothing to compare while no capital is recorded in either place.
+      if (capitalWarning != null && (books != 0 || register != 0)) {
+        warnings.add(capitalWarning);
+      }
+      final people = {for (final p in owners.all()) p.id: p};
+      warnings.addAll(shareholderRegisterWarnings(
+        funds,
+        isShareholder: (id) {
+          final p = people[id];
+          return p != null &&
+              (p.hasRole(OwnerRole.shareholder) || p.sharesAt(today) > 0);
+        },
+        nameOf: (id) => people[id]?.name ?? 'an unknown person',
+      ));
+    }
 
     // Cash flow. Entries classifying a cash-out are left out: the report
     // already counts the cash-out as drawings.
