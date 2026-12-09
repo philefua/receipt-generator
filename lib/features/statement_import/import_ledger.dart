@@ -221,4 +221,77 @@ class ImportLedger {
       // Only a convenience; posting has already succeeded.
     }
   }
+
+  /// Keys of expenses the manager said are not owner payments, so the review
+  /// of past entries stops listing them.
+  static const String reviewDismissPrefix = 'pastreview:';
+
+  /// The ids of expenses dismissed from the review of past owner payments.
+  Set<String> dismissedReviews() {
+    final box = _box;
+    if (box == null) return <String>{};
+    try {
+      return {
+        for (final k in box.keys)
+          if (k is String && k.startsWith(reviewDismissPrefix))
+            k.substring(reviewDismissPrefix.length),
+      };
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  /// Marks an expense as "not an owner payment". Returns false when this could
+  /// not be saved on this device.
+  Future<bool> dismissReview(String expenseId) async {
+    final box = _box;
+    if (box == null) return false;
+    try {
+      await box.put('$reviewDismissPrefix$expenseId', true);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Brings every dismissed expense back into the review.
+  Future<bool> clearReviewDismissals() async {
+    final box = _box;
+    if (box == null) return false;
+    try {
+      final keys = [
+        for (final k in box.keys)
+          if (k is String && k.startsWith(reviewDismissPrefix)) k,
+      ];
+      await box.deleteAll(keys);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// After an expense is reclassified, points the statement rows that made it
+  /// at the new record, so the same statement row cannot be posted again as a
+  /// second expense. Returns how many keys were changed.
+  Future<int> replaceRecordId(String oldId, String newId) async {
+    final box = _box;
+    if (box == null) return 0;
+    try {
+      final changes = <String, String>{};
+      for (final k in box.keys) {
+        if (k is! String || !(k.startsWith('fp:') || k.startsWith('ref:'))) {
+          continue;
+        }
+        final v = box.get(k);
+        if (v is! String) continue;
+        final ids = splitIds(v);
+        if (!ids.contains(oldId)) continue;
+        changes[k] = joinIds([for (final id in ids) id == oldId ? newId : id]);
+      }
+      if (changes.isNotEmpty) await box.putAll(changes);
+      return changes.length;
+    } catch (_) {
+      return 0;
+    }
+  }
 }

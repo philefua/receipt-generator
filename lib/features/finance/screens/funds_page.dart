@@ -15,6 +15,7 @@ import '../models/fund_entry.dart';
 import '../models/owner_person.dart';
 import '../owners_repository.dart';
 import '../widgets/account_picker.dart';
+import '../../statement_import/screens/past_owner_payments_page.dart';
 import 'owner_cash_outs_page.dart';
 
 /// Manager-only: the owner funds screen. For a limited company it is
@@ -137,6 +138,27 @@ class _FundsPageState extends State<FundsPage> {
         onTap: () async {
           await Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const OwnerCashOutsPage()));
+          if (mounted) setState(() {});
+        },
+      ),
+    );
+  }
+
+  /// A way into the review of past expenses that look like payments to an
+  /// owner. Hidden when there are none.
+  Widget _pastOwnerPaymentsCard() {
+    final open = PastOwnerPaymentsPage.openCount();
+    if (open == 0) return const SizedBox.shrink();
+    return Card(
+      child: ListTile(
+        leading: Icon(Icons.help_outline,
+            color: Theme.of(context).colorScheme.error),
+        title: const Text('Past expenses that may be owner payments'),
+        subtitle: Text('$open to look at. Nothing changes until you classify it.'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          await Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const PastOwnerPaymentsPage()));
           if (mounted) setState(() {});
         },
       ),
@@ -366,6 +388,7 @@ class _FundsPageState extends State<FundsPage> {
           ),
           const SizedBox(height: 12),
           _ownerCashCard(),
+          _pastOwnerPaymentsCard(),
           _summaryCard(entries),
           _peopleCard(entries),
           const SizedBox(height: 8),
