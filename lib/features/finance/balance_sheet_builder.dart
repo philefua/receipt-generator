@@ -19,8 +19,10 @@ import 'models/stock_count.dart';
 import 'obligations.dart';
 import 'opening_balances.dart';
 import 'opening_carry.dart';
+import 'petty_cash_math.dart';
 import 'petty_cash_repository.dart';
 import 'reconciliation.dart';
+import 'statements.dart';
 import 'report_adapter.dart';
 import 'report_data.dart';
 import 'report_engine.dart';
@@ -33,6 +35,7 @@ typedef Position = ({
   List<String> warnings,
   ReportData data,
   List<FundEntry> funds,
+  Map<String, int> flow,
 });
 
 /// Reads the registers and works out the position today. Every opening
@@ -149,6 +152,47 @@ Position buildPosition(OpeningBalances opening) {
     ));
     warnings.addAll(carried.warnings);
 
+    // Cash the owner took out of petty cash that no owner-funds entry has
+    // classified yet: it has left Cash, but nothing else shows it.
+    final classified = {
+      for (final e in funds)
+        if (!e.isVoided && e.cashOutId.isNotEmpty) e.cashOutId
+    };
+    final notClassified = PettyCashRepository.instance
+        .allCashOuts()
+        .where((o) =>
+            !o.isVoided &&
+            o.reason == CashOutReason.ownerTook &&
+            !classified.contains(o.id) &&
+            !DateUtils.dateOnly(o.date).isBefore(start) &&
+            !DateUtils.dateOnly(o.date).isAfter(today))
+        .fold(0, (t, o) => t + o.amountMinor);
+    if (notClassified != 0) {
+      warnings.add('${carryMoney(notClassified)} of cash taken by the owner is '
+          'not yet classified. Classify it in Owner funds as drawings, a '
+          'dividend or an advance.');
+    }
+    // Petty cash added or taken out as "Other": not explained anywhere else.
+    final other = data.cashflow.netUnclassifiedMinor;
+    if (other != 0) {
+      warnings.add('${carryMoney(other)} of petty cash marked "Other" is not '
+          'yet explained. Record where it came from or went.');
+    }
+    // Expenses booked as drawings are not in profit, so they come off equity
+    // here. Other "Not in P&L" expenses reduce cash and nothing else.
+    final drawingsBooked = input.expenses
+        .where((x) =>
+            !x.voided &&
+            x.categoryId == ReportEngine.drawingsCategoryId &&
+            !DateUtils.dateOnly(x.date).isBefore(start) &&
+            !DateUtils.dateOnly(x.date).isAfter(today))
+        .fold(0, (t, x) => t + x.amountMinor);
+    if (data.cashflow.taxesRemittedMinor != 0) {
+      warnings.add('${carryMoney(data.cashflow.taxesRemittedMinor)} of '
+          '"Not in P&L" expenses since the opening date reduce cash and '
+          'nothing else. Record tax paid in Tax payables instead.');
+    }
+
     // Charges that profit and loss does not already include.
     final taxCharges = taxes
         .where((t) =>
@@ -165,6 +209,7 @@ Position buildPosition(OpeningBalances opening) {
 
     final sheet = BalanceSheet({
       ...carried.assets,
+      'Cash taken by owner, not yet classified': notClassified,
       'Prepayments': owing(true, today),
       'Due from directors': fund(FundKind.directorAdvance) -
           fund(FundKind.advanceReturned),
@@ -175,6 +220,7 @@ Position buildPosition(OpeningBalances opening) {
         '$t payable': TaxEntry.payable(taxes, t, today),
       'Outside grants': fund(FundKind.outsideGrant),
       'Funds awaiting classification': fund(FundKind.undecided),
+      'Petty cash "Other", not yet explained': other,
     }, {
       company ? 'Share capital' : 'Capital':
           openingCapital + fund(FundKind.shares) + fund(FundKind.capital),
@@ -187,8 +233,57 @@ Position buildPosition(OpeningBalances opening) {
       'Less undelivered jobs': -(deposits + notYetOwed),
       'Less tax charges': -taxCharges,
       'Less drawings and dividends':
-          -(fund(FundKind.drawings) + fund(FundKind.dividend)),
+          -(fund(FundKind.drawings) +
+              fund(FundKind.dividend) +
+              drawingsBooked),
     });
 
-  return (sheet: sheet, warnings: warnings, data: data, funds: funds);
+    // Cash flow. Entries classifying a cash-out are left out: the report
+    // already counts the cash-out as drawings.
+    final unlinked = [for (final e in funds) if (e.cashOutId.isEmpty) e];
+    final linkedAdvances = fundTotal(
+        [for (final e in funds) if (e.cashOutId.isNotEmpty) e],
+        FundKind.directorAdvance,
+        start,
+        today);
+    bool inRange(DateTime d) =>
+        !DateUtils.dateOnly(d).isBefore(start) &&
+        !DateUtils.dateOnly(d).isAfter(today);
+    final billsAndTaxPaid = bills
+            .where((o) => o.voidReason.isEmpty)
+            .fold(
+                0,
+                (t, o) =>
+                    t +
+                    (o.kind == Obligation.prepayment
+                        ? (inRange(o.date) ? o.amount : 0)
+                        : o.payments
+                            .where((p) => inRange(p.date))
+                            .fold(0, (u, p) => u + p.amount))) +
+        taxes
+            .where((x) =>
+                x.remittance && x.voidReason.isEmpty && inRange(x.date))
+            .fold(0, (t, x) => t + x.amount);
+    bool isCashOrBank(String k) => k == 'Cash' || k.startsWith('Bank');
+    final c = data.cashflow;
+    final flow = cashFlow(
+      operating: c.netOperatingMinor,
+      investing: c.netInvestingMinor,
+      financing: c.netFinancingMinor,
+      fund: (kind) => fundTotal(unlinked, kind, start, today),
+      linkedAdvances: linkedAdvances,
+      billsAndTaxPaid: billsAndTaxPaid,
+      notClassified: c.netUnclassifiedMinor,
+      cashAtOpening: opening.kobo.entries
+          .where((e) =>
+              e.key == OpeningBalances.cash ||
+              e.key.startsWith(OpeningBalances.bankPrefix))
+          .fold(0, (t, e) => t + e.value),
+      cashToday: carried.assets.entries
+          .where((e) => isCashOrBank(e.key))
+          .fold(0, (t, e) => t + e.value),
+    );
+
+  return (
+      sheet: sheet, warnings: warnings, data: data, funds: funds, flow: flow);
 }

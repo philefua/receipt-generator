@@ -48,3 +48,11 @@ app.*.map.json
 /secrets/
 # Real bank statements used for local-only import tests (never commit)
 test/private_fixtures/
+
+# Working files handed between Claude sessions (project root only)
+/*.patch
+/*.zip
+/*-check*.txt
+/*-context.txt
+/*-git.txt
+/verify_output.txt

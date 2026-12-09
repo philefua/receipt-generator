@@ -63,13 +63,7 @@ import 'statements.dart';
       },
     };
 
-    final c = p.data.cashflow;
-    final flow = cashFlow(
-      operating: c.netOperatingMinor,
-      investing: c.netInvestingMinor,
-      financing: c.netFinancingMinor,
-      fund: (kind) => fundTotal(p.funds, kind, opening.date, today),
-    );
+    final flow = p.flow;
 
   return (blocks: blocks, flow: flow);
 }

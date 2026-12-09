@@ -13,7 +13,6 @@ class StatementsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = buildPosition(opening);
     final (:blocks, :flow) = statementFigures(p, opening);
-    final c = p.data.cashflow;
 
     Widget heading(String t) => ListTile(
         title: Text(t, style: const TextStyle(fontWeight: FontWeight.bold)));
@@ -34,11 +33,6 @@ class StatementsPage extends StatelessWidget {
           const Divider(),
           heading('Cash flow since the opening date'),
           for (final e in flow.entries) line(e.key, e.value),
-          if (c.otherPettyInMinor != 0 || c.otherPettyOutMinor != 0)
-            const ListTile(
-                leading: Icon(Icons.warning),
-                title: Text('Some petty cash entries are marked "Other" and '
-                    'are not in these three headings.')),
         ],
       ),
     );
