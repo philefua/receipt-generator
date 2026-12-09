@@ -56,3 +56,8 @@ test/private_fixtures/
 /*-context.txt
 /*-git.txt
 /verify_output.txt
+
+# Terminal output, patches and zips exchanged with Claude (project root only)
+/*.txt
+/*.patch
+/*.zip
