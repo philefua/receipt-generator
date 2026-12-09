@@ -5,10 +5,12 @@ import 'package:provider/provider.dart';
 import '../../../state/app_state_controller.dart';
 import '../accounts_repository.dart';
 import '../business_profile_repository.dart';
+import '../finance_repository.dart';
 import '../fund_math.dart';
 import '../funds_repository.dart';
 import '../models/business_profile.dart';
 import '../models/date_text.dart';
+import '../models/expense_category.dart';
 import '../models/fund_entry.dart';
 import '../models/owner_person.dart';
 import '../owners_repository.dart';
@@ -165,6 +167,9 @@ class _FundsPageState extends State<FundsPage> {
       if (limited || grants != 0) MapEntry('Grants received', grants),
       MapEntry('Money in, not yet decided', total(FundKind.undecided)),
       MapEntry('Non-cash assets put in', total(FundKind.nonCashAsset)),
+      if (expenseOwedMinor(entries, asOf: today) != 0)
+        MapEntry('Owed to people for expenses they paid',
+            expenseOwedMinor(entries, asOf: today)),
     ];
     final undecided = total(FundKind.undecided);
     return Card(
@@ -217,6 +222,10 @@ class _FundsPageState extends State<FundsPage> {
         if (s.capitalMinor != 0) 'Capital ${_money(s.capitalMinor)}',
         if (s.drawingsMinor != 0) 'Drawings ${_money(s.drawingsMinor)}',
         if (s.nonCashMinor != 0) 'Non-cash ${_money(s.nonCashMinor)}',
+        if (s.expensesOwedMinor != 0 || s.expensesRepaidMinor != 0)
+          'Owed for expenses ${_money(s.expenseBalanceMinor)}',
+        if (s.expensesCapitalMinor != 0)
+          'Expenses paid as capital ${_money(s.expensesCapitalMinor)}',
       ];
       lines.add(ListTile(
         dense: true,
@@ -240,12 +249,29 @@ class _FundsPageState extends State<FundsPage> {
     );
   }
 
+  /// The name of an expense category, or a plain label when it is gone.
+  String _categoryName(String id) {
+    final repo = FinanceRepository.instance;
+    for (final g in [
+      ExpenseCategory.groupDirect,
+      ExpenseCategory.groupOperating
+    ]) {
+      for (final c in repo.expenseCategories(g)) {
+        if (c.id == id) return c.name;
+      }
+    }
+    return 'Expense';
+  }
+
   Widget _entryTile(FundEntry e) {
     final who = e.kind == FundKind.outsideGrant ? e.sourceName : _personName(e.personId);
     final parts = <String>[
       ymd(e.date),
       if (who.isNotEmpty) who,
       if (e.accountId.isNotEmpty) _accounts.nameOf(e.accountId),
+      if (e.categoryId.isNotEmpty) _categoryName(e.categoryId),
+      if (e.treatment.isNotEmpty)
+        e.treatment == FundKind.treatmentLoan ? 'Owed back' : 'Taken as capital',
       if (e.description.isNotEmpty) e.description,
       if (e.note.isNotEmpty) e.note,
       if (e.isLinkedToLoans) 'In the Loans list',
@@ -381,6 +407,8 @@ class _AddFundDialogState extends State<_AddFundDialog> {
   String? _personId;
   String? _accountId;
   String? _loanId;
+  String? _categoryId;
+  String? _treatment;
   String? _error;
   bool _saving = false;
 
@@ -442,6 +470,8 @@ class _AddFundDialogState extends State<_AddFundDialog> {
       description: _descCtl.text,
       note: _noteCtl.text,
       loanId: kind == FundKind.loanRepayment ? (_loanId ?? '') : '',
+      categoryId: FundKind.needsExpense(kind) ? (_categoryId ?? '') : '',
+      treatment: FundKind.needsExpense(kind) ? (_treatment ?? '') : '',
     ));
     if (!mounted) return;
     if (!r.ok) {
@@ -550,6 +580,38 @@ class _AddFundDialogState extends State<_AddFundDialog> {
                 }),
               ),
             if (kind == FundKind.loanRepayment) _loanPicker(),
+            if (kind != null && FundKind.needsExpense(kind)) ...[
+              DropdownButtonFormField<String>(
+                key: const ValueKey('expense_category'),
+                initialValue: _categoryId,
+                isExpanded: true,
+                decoration:
+                    const InputDecoration(labelText: 'What was it spent on?'),
+                items: [
+                  for (final g in [
+                    ExpenseCategory.groupDirect,
+                    ExpenseCategory.groupOperating
+                  ])
+                    for (final c in FinanceRepository.instance
+                        .expenseCategories(g, includeArchived: false))
+                      DropdownMenuItem(value: c.id, child: Text(c.name)),
+                ],
+                onChanged: (v) => setState(() => _categoryId = v),
+              ),
+              const SizedBox(height: 8),
+              const Text('What does the business do about it?'),
+              Wrap(
+                spacing: 8,
+                children: [
+                  for (final t in FundKind.treatments)
+                    ChoiceChip(
+                      label: Text(FundKind.treatmentLabel(t, widget.type)),
+                      selected: _treatment == t,
+                      onSelected: (_) => setState(() => _treatment = t),
+                    ),
+                ],
+              ),
+            ],
             if (kind == FundKind.outsideGrant)
               TextField(
                 controller: _sourceCtl,

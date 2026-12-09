@@ -4,7 +4,9 @@ import 'accounts_repository.dart';
 import 'cash_settlements.dart';
 import 'finance_boxes.dart';
 import 'finance_repository.dart';
+import 'funds_repository.dart';
 import 'models/expense_category.dart';
+import 'models/fund_entry.dart';
 import 'models/fund_account.dart';
 import 'obligations.dart';
 import 'report_inputs.dart';
@@ -18,6 +20,10 @@ List<ReportExpense> accrualEntries(
   required Map<String, ({String name, String group})> categories,
   required String Function(String paidFrom) account,
   required DateTime today,
+
+  /// Expenses people paid out of their own pocket. Each is a cost with no
+  /// business cash, like a bill not yet paid.
+  Iterable<FundEntry> personalExpenses = const [],
 }) {
   final out = <ReportExpense>[];
   void line(String id, DateTime date, int amount, String name,
@@ -72,6 +78,13 @@ List<ReportExpense> accrualEntries(
       }
     }
   }
+  for (final e in personalExpenses) {
+    if (e.isVoided || e.kind != FundKind.paidForBusiness) continue;
+    final cat = categories[e.categoryId];
+    line('personal:${e.id}', e.date, e.amountMinor,
+        cat?.name ?? 'Expense paid by a person',
+        category: e.categoryId, group: cat?.group ?? 'operating');
+  }
   for (final t in taxes) {
     if (t.voidReason.isNotEmpty) continue;
     if (t.remittance) {
@@ -90,11 +103,16 @@ List<ReportExpense> storedAccrualEntries(DateTime today) {
       : const [];
   final bills = read(FinanceBoxes.obligationsBox).map(Obligation.decode);
   final taxes = read(FinanceBoxes.taxBox).map(TaxEntry.decode);
-  if (bills.isEmpty && taxes.isEmpty) return const [];
+  final personal = [
+    for (final e in FundsRepository.instance.all())
+      if (e.kind == FundKind.paidForBusiness) e
+  ];
+  if (bills.isEmpty && taxes.isEmpty && personal.isEmpty) return const [];
   return accrualEntries(
     bills,
     taxes,
     today: today,
+    personalExpenses: personal,
     categories: {
       for (final g in [
         ExpenseCategory.groupDirect,

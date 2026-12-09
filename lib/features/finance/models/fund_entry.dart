@@ -25,6 +25,19 @@ class FundKind {
   // No money moves: something other than cash put into the company.
   static const String nonCashAsset = 'non_cash_asset';
 
+  /// A person paid a business expense out of their own pocket. No business
+  /// money moves: the cost goes into profit, and the business owes the person
+  /// the money or takes it as capital.
+  static const String paidForBusiness = 'paid_for_business';
+
+  /// The business pays a person back for expenses they paid for it.
+  static const String expenseRepaid = 'expense_repaid';
+
+  /// What the business owes for an expense a person paid.
+  static const String treatmentLoan = 'loan';
+  static const String treatmentCapital = 'capital';
+  static const List<String> treatments = [treatmentLoan, treatmentCapital];
+
   static const List<String> all = [
     directorLoan,
     shares,
@@ -38,6 +51,8 @@ class FundKind {
     directorAdvance,
     drawings,
     nonCashAsset,
+    paidForBusiness,
+    expenseRepaid,
   ];
 
   /// The kinds each business type can record, in the order the form shows
@@ -53,6 +68,8 @@ class FundKind {
         undecided,
         advanceReturned,
         loanRepayment,
+        paidForBusiness,
+        expenseRepaid,
         dividend,
         directorAdvance,
         nonCashAsset,
@@ -65,6 +82,8 @@ class FundKind {
         outsideGrant,
         undecided,
         loanRepayment,
+        paidForBusiness,
+        expenseRepaid,
         drawings,
         nonCashAsset,
       ];
@@ -103,11 +122,25 @@ class FundKind {
       k == loanRepayment ||
       k == dividend ||
       k == directorAdvance ||
-      k == drawings;
+      k == drawings ||
+      k == expenseRepaid;
 
   /// True when an account (Cash or a bank) is needed. A non-cash asset moves
   /// no money, so it has no account.
-  static bool needsAccount(String k) => k != nonCashAsset;
+  static bool needsAccount(String k) =>
+      k != nonCashAsset && k != paidForBusiness;
+
+  /// True when an expense category and a treatment (loan or capital) are
+  /// needed.
+  static bool needsExpense(String k) => k == paidForBusiness;
+
+  /// What a treatment means, in the words of the business [type].
+  static String treatmentLabel(String t, [String type = BusinessType.limited]) {
+    if (t == treatmentLoan) return 'A loan: the business pays it back';
+    return type == BusinessType.limited
+        ? 'A grant: not paid back'
+        : 'Capital put in: not paid back';
+  }
 
   /// True when a person must be chosen.
   static bool needsPerson(String k) =>
@@ -154,6 +187,10 @@ class FundKind {
             : 'Drawings by the owner';
       case nonCashAsset:
         return 'Non-cash asset put in';
+      case paidForBusiness:
+        return 'Expense paid by a person';
+      case expenseRepaid:
+        return 'Repay a person for an expense they paid';
       default:
         return k;
     }
@@ -186,6 +223,10 @@ class FundKind {
         return 'Money taken out for personal use. Not an expense and not part of profit.';
       case nonCashAsset:
         return 'A machine, vehicle or stock put in by a person. No money moves, so no account.';
+      case paidForBusiness:
+        return 'A person paid a business cost from their own pocket. It counts as an expense, no business money moves, and you choose whether the business owes it back.';
+      case expenseRepaid:
+        return 'Pays back a person for expenses they paid. It cannot be more than the business owes them for such expenses.';
       default:
         return '';
     }
@@ -239,6 +280,12 @@ class FundEntry {
   /// it again. Empty for every other entry.
   final String cashOutId;
 
+  /// For an expense paid by a person: the expense category, and whether the
+  /// business owes it back ([FundKind.treatmentLoan]) or takes it as capital.
+  /// Empty for every other kind.
+  final String categoryId;
+  final String treatment;
+
   final DateTime? voidedAt;
   final String? voidReason;
 
@@ -256,6 +303,8 @@ class FundEntry {
     this.loanId = '',
     this.loanTxnId = '',
     this.cashOutId = '',
+    this.categoryId = '',
+    this.treatment = '',
     this.voidedAt,
     this.voidReason,
   });
@@ -280,6 +329,8 @@ class FundEntry {
         loanId: loanId,
         loanTxnId: loanTxnId,
         cashOutId: cashOutId,
+        categoryId: categoryId,
+        treatment: treatment,
         voidedAt: at,
         voidReason: reason,
       );
@@ -303,6 +354,8 @@ class FundEntry {
         if (loanId.isNotEmpty) 'loanId': loanId,
         if (loanTxnId.isNotEmpty) 'loanTxnId': loanTxnId,
         if (cashOutId.isNotEmpty) 'cashOutId': cashOutId,
+        if (categoryId.isNotEmpty) 'categoryId': categoryId,
+        if (treatment.isNotEmpty) 'treatment': treatment,
         if (voidedAt != null) 'voidedAt': voidedAt!.toIso8601String(),
         if (voidReason != null) 'voidReason': voidReason,
       });
@@ -340,6 +393,8 @@ class FundEntry {
         loanId: text('loanId'),
         loanTxnId: text('loanTxnId'),
         cashOutId: text('cashOutId'),
+        categoryId: text('categoryId'),
+        treatment: text('treatment'),
         voidedAt: voidedAt is String ? DateTime.tryParse(voidedAt) : null,
         voidReason: reason is String ? reason : null,
       );

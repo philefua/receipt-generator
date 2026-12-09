@@ -1,4 +1,5 @@
 import 'balance_sheet.dart';
+import 'fund_math.dart';
 import 'models/fund_entry.dart';
 
 /// Cash flow from the report figures plus what the report does not read:
@@ -32,6 +33,7 @@ Map<String, int> cashFlow({
       fund(FundKind.ownerGrant) +
       fund(FundKind.outsideGrant) +
       fund(FundKind.undecided) -
+      fund(FundKind.expenseRepaid) -
       fund(FundKind.drawings) -
       fund(FundKind.dividend) +
       linkedAdvances;
@@ -57,7 +59,12 @@ Map<String, int> partnerEquity(Iterable<FundEntry> funds, String id,
   final own = funds.where((e) => e.personId == id);
   final added = fundTotal(own, FundKind.capital, from, to) +
       fundTotal(own, FundKind.ownerGrant, from, to) +
-      fundTotal(own, FundKind.nonCashAsset, from, to);
+      fundTotal(own, FundKind.nonCashAsset, from, to) +
+      expensePaidMinor(
+          own.where((e) =>
+              !e.date.isBefore(from) &&
+              e.date.isBefore(DateTime(to.year, to.month, to.day + 1))),
+          FundKind.treatmentCapital);
   final drawn = fundTotal(own, FundKind.drawings, from, to);
   return {
     'At start': opening,

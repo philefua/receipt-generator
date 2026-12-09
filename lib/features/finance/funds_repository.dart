@@ -3,10 +3,12 @@ import 'package:hive/hive.dart';
 import 'accounts_repository.dart';
 import 'business_profile_repository.dart';
 import 'finance_boxes.dart';
+import 'finance_repository.dart';
 import 'fund_math.dart';
 import 'loan_repository.dart';
 import 'models/business_profile.dart';
 import 'models/date_text.dart';
+import 'models/expense_category.dart';
 import 'models/fund_account.dart';
 import 'models/fund_entry.dart';
 import 'models/loan.dart';
@@ -40,6 +42,11 @@ class FundDraft {
   /// [FundsRepository.add].
   final String cashOutId;
 
+  /// For an expense paid by a person: the expense category, and
+  /// [FundKind.treatmentLoan] or [FundKind.treatmentCapital].
+  final String categoryId;
+  final String treatment;
+
   const FundDraft({
     required this.kind,
     required this.date,
@@ -51,6 +58,8 @@ class FundDraft {
     this.note = '',
     this.loanId = '',
     this.cashOutId = '',
+    this.categoryId = '',
+    this.treatment = '',
   });
 }
 
@@ -310,6 +319,14 @@ class FundsRepository {
         return 'The name is too long (at most $maxNameLength characters).';
       }
     }
+    if (FundKind.needsExpense(d.kind)) {
+      if (d.categoryId.trim().isEmpty) {
+        return 'Choose what the money was spent on.';
+      }
+      if (!FundKind.treatments.contains(d.treatment)) {
+        return 'Choose whether the business pays it back or takes it as capital.';
+      }
+    }
     if (FundKind.needsDescription(d.kind)) {
       final s = d.description.trim();
       if (s.isEmpty) return 'Enter what was put in, for example "Printing machine".';
@@ -348,10 +365,27 @@ class FundsRepository {
     return null;
   }
 
+  /// Finds an expense category that profit and loss counts (direct or
+  /// operating) by id. Replaced in tests.
+  static bool Function(String id) categoryExists = (id) {
+    final repo = FinanceRepository.instance;
+    for (final g in [
+      ExpenseCategory.groupDirect,
+      ExpenseCategory.groupOperating
+    ]) {
+      if (repo.expenseCategories(g).any((c) => c.id == id)) return true;
+    }
+    return false;
+  };
+
   String? _accountProblem(FundDraft d, AccountsRepository accounts) {
     final aid = d.accountId.trim();
     if (!FundKind.needsAccount(d.kind)) {
-      return aid.isEmpty ? null : 'A non-cash asset moves no money, so it has no account.';
+      return aid.isEmpty
+          ? null
+          : d.kind == FundKind.paidForBusiness
+              ? 'The person paid it, so no business account moved.'
+              : 'A non-cash asset moves no money, so it has no account.';
     }
     if (aid.isEmpty) return 'Choose the account the money went into or came from.';
     final a = accounts.byId(aid);
@@ -387,6 +421,10 @@ class FundsRepository {
       final cashErr = _cashOutProblem(d);
       if (cashErr != null) return FundSaveResult.failed(cashErr);
     }
+    if (FundKind.needsExpense(d.kind) && !categoryExists(d.categoryId.trim())) {
+      return const FundSaveResult.failed(
+          'That expense is not one profit and loss counts. Choose another.');
+    }
 
     var stamp = clock.microsecondsSinceEpoch;
     while (b.containsKey('$idPrefix$stamp')) {
@@ -406,9 +444,22 @@ class FundsRepository {
           FundKind.needsDescription(d.kind) ? d.description.trim() : '',
       note: d.note.trim(),
       cashOutId: d.cashOutId.trim(),
+      categoryId: FundKind.needsExpense(d.kind) ? d.categoryId.trim() : '',
+      treatment: FundKind.needsExpense(d.kind) ? d.treatment : '',
     );
 
     final existing = all();
+    if (d.kind == FundKind.expenseRepaid) {
+      final bad =
+          firstNegativeExpenseOwedDate([...existing, entry], entry.personId);
+      if (bad != null) {
+        final name = owners.byId(entry.personId)?.name ?? 'this person';
+        return FundSaveResult.failed(
+            'The business does not owe $name that much for expenses they '
+            'paid on ${ymd(bad)}. A repayment cannot be more than those '
+            'expenses.');
+      }
+    }
     if (d.kind == FundKind.loanRepayment) {
       final bad = firstNegativeLoanDate([...existing, entry], entry.personId);
       if (bad != null) {
@@ -677,6 +728,15 @@ class FundsRepository {
       final bad = firstNegativeLoanDate([...others, voided], e.personId);
       if (bad != null) {
         return 'Repayments depend on this loan. Void the repayments dated '
+            'from ${ymd(bad)} first.';
+      }
+    }
+    if (e.kind == FundKind.paidForBusiness &&
+        e.treatment == FundKind.treatmentLoan) {
+      final others = [for (final x in all()) if (x.id != id) x];
+      final bad = firstNegativeExpenseOwedDate([...others, voided], e.personId);
+      if (bad != null) {
+        return 'Repayments depend on this expense. Void the repayments dated '
             'from ${ymd(bad)} first.';
       }
     }

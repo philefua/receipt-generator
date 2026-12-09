@@ -9,6 +9,7 @@ import 'bank_ledger.dart';
 import 'balance_sheet.dart';
 import 'business_profile_repository.dart';
 import 'finance_boxes.dart';
+import 'fund_math.dart';
 import 'funds_repository.dart';
 import 'job_delivery.dart';
 import 'legacy_link_repository.dart';
@@ -220,6 +221,16 @@ Position buildPosition(OpeningBalances opening) {
         .where((e) => e.key.startsWith('capital'))
         .fold(0, (t, e) => t + e.value);
 
+    // Expenses people paid personally: in profit already, with no business
+    // cash. What the business owes back is a liability; the rest is capital.
+    final inWindow = [
+      for (final e in funds)
+        if (!e.date.isBefore(start) && !e.date.isAfter(today)) e
+    ];
+    final owedForExpenses = expenseOwedMinor(inWindow);
+    final capitalForExpenses =
+        expensePaidMinor(inWindow, FundKind.treatmentCapital);
+
     final sheet = BalanceSheet({
       ...carried.assets,
       'Cash taken by owner, not yet classified': notClassified,
@@ -231,6 +242,7 @@ Position buildPosition(OpeningBalances opening) {
       ...carried.liabilities,
       for (final t in TaxEntry.taxes)
         '$t payable': TaxEntry.payable(taxes, t, today),
+      'Owed to owners for expenses paid': owedForExpenses,
       'Outside grants': fund(FundKind.outsideGrant),
       'Funds awaiting classification': fund(FundKind.undecided),
       'Petty cash "Other", not yet explained': other,
@@ -240,7 +252,9 @@ Position buildPosition(OpeningBalances opening) {
       if (company) 'Share premium': open('share_premium'),
       if (company) 'Deposit for shares': open('share_deposit'),
       'Capital contributions':
-          fund(FundKind.ownerGrant) + fund(FundKind.nonCashAsset),
+          fund(FundKind.ownerGrant) +
+              fund(FundKind.nonCashAsset) +
+              capitalForExpenses,
       'Retained earnings at start': open(OpeningBalances.retained),
       'Profit since start': data.pnl.netProfitBeforeTaxMinor,
       'Less undelivered jobs': -(deposits + notYetOwed),

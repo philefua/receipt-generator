@@ -113,6 +113,12 @@ class PersonFundSummary {
   final int drawingsMinor;
   final int nonCashMinor;
 
+  /// Expenses the person paid that the business owes back, expenses taken as
+  /// capital, and what the business has paid back for them.
+  final int expensesOwedMinor;
+  final int expensesCapitalMinor;
+  final int expensesRepaidMinor;
+
   const PersonFundSummary({
     required this.personId,
     this.loansMinor = 0,
@@ -125,7 +131,13 @@ class PersonFundSummary {
     this.capitalMinor = 0,
     this.drawingsMinor = 0,
     this.nonCashMinor = 0,
+    this.expensesOwedMinor = 0,
+    this.expensesCapitalMinor = 0,
+    this.expensesRepaidMinor = 0,
   });
+
+  /// What the business still owes the person for expenses they paid.
+  int get expenseBalanceMinor => expensesOwedMinor - expensesRepaidMinor;
 
   /// What the business still owes the person on loans.
   int get loanBalanceMinor => loansMinor - repaidMinor;
@@ -143,13 +155,17 @@ class PersonFundSummary {
       advancesReturnedMinor == 0 &&
       capitalMinor == 0 &&
       drawingsMinor == 0 &&
-      nonCashMinor == 0;
+      nonCashMinor == 0 &&
+      expensesOwedMinor == 0 &&
+      expensesCapitalMinor == 0 &&
+      expensesRepaidMinor == 0;
 }
 
 PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
     {DateTime? asOf}) {
   var loans = 0, repaid = 0, shares = 0, grants = 0, divs = 0, adv = 0;
   var advBack = 0, cap = 0, draw = 0, nc = 0;
+  var exOwed = 0, exCap = 0, exPaid = 0;
   for (final e in entries) {
     if (e.personId != personId || !_countsBy(e, asOf)) continue;
     switch (e.kind) {
@@ -183,6 +199,16 @@ PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
       case FundKind.nonCashAsset:
         nc += e.amountMinor;
         break;
+      case FundKind.paidForBusiness:
+        if (e.treatment == FundKind.treatmentLoan) {
+          exOwed += e.amountMinor;
+        } else {
+          exCap += e.amountMinor;
+        }
+        break;
+      case FundKind.expenseRepaid:
+        exPaid += e.amountMinor;
+        break;
       default:
         break;
     }
@@ -199,7 +225,72 @@ PersonFundSummary summarisePerson(Iterable<FundEntry> entries, String personId,
     capitalMinor: cap,
     drawingsMinor: draw,
     nonCashMinor: nc,
+    expensesOwedMinor: exOwed,
+    expensesCapitalMinor: exCap,
+    expensesRepaidMinor: exPaid,
   );
+}
+
+bool _isOwedExpense(FundEntry e) =>
+    e.kind == FundKind.paidForBusiness &&
+    e.treatment == FundKind.treatmentLoan;
+
+/// What the business owes people for expenses they paid and it has not paid
+/// back, on [asOf] (all time when null). Limited to one person with
+/// [personId]. Expenses taken as capital are not owed.
+int expenseOwedMinor(Iterable<FundEntry> entries,
+    {String? personId, DateTime? asOf}) {
+  var owed = 0;
+  for (final e in entries) {
+    if (!_countsBy(e, asOf) || (personId != null && e.personId != personId)) {
+      continue;
+    }
+    if (_isOwedExpense(e)) owed += e.amountMinor;
+    if (e.kind == FundKind.expenseRepaid) owed -= e.amountMinor;
+  }
+  return owed;
+}
+
+/// The total of expenses people paid that the business took as [treatment]
+/// ([FundKind.treatmentLoan] or [FundKind.treatmentCapital]) on [asOf].
+int expensePaidMinor(Iterable<FundEntry> entries, String treatment,
+    {DateTime? asOf}) {
+  var total = 0;
+  for (final e in entries) {
+    if (e.kind == FundKind.paidForBusiness &&
+        e.treatment == treatment &&
+        _countsBy(e, asOf)) {
+      total += e.amountMinor;
+    }
+  }
+  return total;
+}
+
+/// The first day on which paying [personId] back for expenses would take what
+/// the business owes them below zero, or null when it never does. On one day,
+/// expenses are applied before repayments.
+DateTime? firstNegativeExpenseOwedDate(
+    Iterable<FundEntry> entries, String personId) {
+  final rows = [
+    for (final e in entries)
+      if (!e.isVoided &&
+          e.personId == personId &&
+          (_isOwedExpense(e) || e.kind == FundKind.expenseRepaid))
+        e,
+  ]..sort((a, b) {
+      final d = a.date.compareTo(b.date);
+      if (d != 0) return d;
+      final ar = a.kind == FundKind.expenseRepaid ? 1 : 0;
+      final br = b.kind == FundKind.expenseRepaid ? 1 : 0;
+      if (ar != br) return ar - br;
+      return a.createdAt.compareTo(b.createdAt);
+    });
+  var balance = 0;
+  for (final e in rows) {
+    balance += e.kind == FundKind.expenseRepaid ? -e.amountMinor : e.amountMinor;
+    if (balance < 0) return e.date;
+  }
+  return null;
 }
 
 /// The total of every counted entry of [kind] on [asOf].
