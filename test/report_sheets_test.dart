@@ -262,8 +262,10 @@ void main() {
       expect(f.bookDepreciationMinor, 1440882);
       expect(f.interestPaidMinor, m(7000));
       expect(f.disposalGainLossMinor, -m(22000));
-      expect(f.netProfitBeforeTaxMinor, 8209118);
-      expect(f.estimatedTaxMinor, 2462735);
+      // With VAT on, profit is 8,209,118 less the VAT collected (1,039,535)
+      // plus the input VAT on direct and operating costs (105,000).
+      expect(f.netProfitBeforeTaxMinor, 7274583);
+      expect(f.estimatedTaxMinor, 2182375);
     });
 
     test('VAT collected is taken out of sales that already include it', () {

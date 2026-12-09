@@ -836,6 +836,12 @@ class _Builder {
     final rev = l.put('Revenue (sales)', f: refs.salesRevenue, bold: true);
     final adj = l.put('Less: settlement adjustments (write-offs)',
         minor: p.settlementAdjustmentsMinor);
+    int? vatOut;
+    if (d.filing.vatEnabled) {
+      vatOut = l.put('Less: VAT included in sales',
+          minor: p.vatOnSalesMinor,
+          note: 'VAT is owed to the tax authority, not income');
+    }
     int? open;
     int? close;
     if (p.stockAdjusted) {
@@ -854,12 +860,21 @@ class _Builder {
             ? 'Opening stock + purchases - closing stock'
             : 'No stock count, so direct costs equal purchases');
     final gp = l.put('Gross profit',
-        f: '${_Lines.cell(rev)}-${_Lines.cell(adj)}-${_Lines.cell(direct)}',
+        f: '${_Lines.cell(rev)}-${_Lines.cell(adj)}-${_Lines.cell(direct)}'
+            '${vatOut == null ? '' : '-${_Lines.cell(vatOut)}'}',
         bold: true);
     final opex = l.put('Less: operating expenses (excluding depreciation)',
         f: refs.opSub);
+    int? vatIn;
+    if (d.filing.vatEnabled) {
+      vatIn = l.put('Add: input VAT recovered on costs',
+          minor: p.inputVatRecoverableMinor,
+          note: 'Costs are entered with their VAT; the VAT is recovered');
+    }
     final opbd = l.put('Operating profit before depreciation',
-        f: '${_Lines.cell(gp)}-${_Lines.cell(opex)}', bold: true);
+        f: '${_Lines.cell(gp)}-${_Lines.cell(opex)}'
+            '${vatIn == null ? '' : '+${_Lines.cell(vatIn)}'}',
+        bold: true);
     final dep = l.put('Less: depreciation', f: refs.faCharge);
     final gl = l.put('Add or less: gain or loss on asset disposal',
         f: refs.faGainLoss);

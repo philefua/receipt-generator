@@ -172,6 +172,17 @@ class ExpensesSection {
 class PnlSection {
   final int revenueMinor;
 
+  /// With VAT switched on: the VAT inside [revenueMinor] (receipt totals are
+  /// taken to include it). It is not income, so it comes off before profit.
+  /// Zero when VAT is off.
+  final int vatOnSalesMinor;
+
+  /// With VAT switched on: input VAT noted on direct and operating expenses.
+  /// The cost was entered with the VAT in it, but the VAT is recovered from
+  /// the tax authority, so it is added back before profit. Zero when VAT is
+  /// off.
+  final int inputVatRecoverableMinor;
+
   /// Written-off balances ("Settle with adjustment") taken in the period.
   final int settlementAdjustmentsMinor;
 
@@ -202,6 +213,8 @@ class PnlSection {
 
   const PnlSection({
     required this.revenueMinor,
+    this.vatOnSalesMinor = 0,
+    this.inputVatRecoverableMinor = 0,
     required this.settlementAdjustmentsMinor,
     required this.purchasesMinor,
     required this.openingStockMinor,

@@ -452,14 +452,33 @@ class _Builder {
     }
 
     // Profit and loss.
-    final grossProfit = sales.revenueMinor - adjustments - directCosts;
-    final opBeforeDep = grossProfit - expenses.operatingMinor;
+    // VAT: receipt totals include it, so it is taken out of profit and held as
+    // owed; input VAT on costs is recovered, so it is added back. Both are zero
+    // when VAT is switched off.
+    final vatRate = input.settings.vatRatePercent;
+    final vatOnSales = (input.settings.vatEnabled && vatRate > 0)
+        ? ((sales.revenueMinor * vatRate) / (100 + vatRate)).round()
+        : 0;
+    var inputVatRecoverable = 0;
+    if (input.settings.vatEnabled) {
+      for (final x in input.expenses) {
+        if (x.voided || !_in(x.date, from, to)) continue;
+        if (x.group != 'direct' && x.group != 'operating') continue;
+        inputVatRecoverable += x.inputVatMinor ?? 0;
+      }
+    }
+    final grossProfit =
+        sales.revenueMinor - vatOnSales - adjustments - directCosts;
+    final opBeforeDep =
+        grossProfit - expenses.operatingMinor + inputVatRecoverable;
     final operatingProfit = opBeforeDep - depreciation + disposalGainLoss;
     final npbt = operatingProfit - loanTotals.interestMinor;
     final rate = input.settings.estimatedTaxRatePercent;
     final tax = (rate > 0 && npbt > 0) ? ((npbt * rate) / 100).round() : 0;
     final pnl = PnlSection(
       revenueMinor: sales.revenueMinor,
+      vatOnSalesMinor: vatOnSales,
+      inputVatRecoverableMinor: inputVatRecoverable,
       settlementAdjustmentsMinor: adjustments,
       purchasesMinor: purchases,
       openingStockMinor: stockAdjusted ? openingCount.valueMinor : null,
@@ -786,9 +805,7 @@ class _Builder {
     if (s.vatEnabled) {
       // Receipt totals are taken to include VAT.
       final rate = s.vatRatePercent;
-      vatCollected = rate > 0
-          ? ((pnl.revenueMinor * rate) / (100 + rate)).round()
-          : 0;
+      vatCollected = pnl.vatOnSalesMinor;
       vatPayable = vatCollected - inputVat;
     }
 
@@ -979,8 +996,11 @@ class _Builder {
 
     if (s.vatEnabled) {
       notes.add('VAT collected is worked out from sales as if receipt totals '
-          'include VAT at ${s.vatRatePercent}%. Input VAT is the figure '
-          'noted on expenses and is information only.');
+          'include VAT at ${s.vatRatePercent}%. It is taken out of revenue '
+          'before profit and held as VAT owed. Input VAT noted on direct and '
+          'operating expenses is added back, because it is recovered. Total '
+          'sales on the Summary and the Sales sheet are what customers were '
+          'charged, VAT included.');
     }
 
     if (s.estimatedTaxRatePercent > 0) {

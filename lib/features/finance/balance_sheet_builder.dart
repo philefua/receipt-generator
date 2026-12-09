@@ -207,6 +207,23 @@ Position buildPosition(OpeningBalances opening) {
           'nothing else. Record tax paid in Tax payables instead.');
     }
 
+    // VAT worked out from sales, less input VAT on costs, since the opening
+    // date. Profit already leaves it out, so it is owed here. VAT typed into
+    // Tax payables as a charge would be counted a second time.
+    final vatFromSales = data.filing.vatEnabled
+        ? data.pnl.vatOnSalesMinor - data.pnl.inputVatRecoverableMinor
+        : 0;
+    if (data.filing.vatEnabled &&
+        taxes.any((t) =>
+            t.tax == 'VAT' &&
+            !t.remittance &&
+            t.voidReason.isEmpty &&
+            !t.date.isBefore(start))) {
+      warnings.add('VAT is switched on, so VAT owed is worked out from sales. '
+          'VAT charges typed into Tax payables are added on top of it. Void '
+          'them if they cover the same sales. Keep VAT payments (remittances).');
+    }
+
     // Charges that profit and loss does not already include.
     final taxCharges = taxes
         .where((t) =>
@@ -241,7 +258,8 @@ Position buildPosition(OpeningBalances opening) {
       'Customer deposits': deposits,
       ...carried.liabilities,
       for (final t in TaxEntry.taxes)
-        '$t payable': TaxEntry.payable(taxes, t, today),
+        '$t payable': TaxEntry.payable(taxes, t, today) +
+            (t == 'VAT' ? vatFromSales : 0),
       'Owed to owners for expenses paid': owedForExpenses,
       'Outside grants': fund(FundKind.outsideGrant),
       'Funds awaiting classification': fund(FundKind.undecided),
