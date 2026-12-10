@@ -1033,11 +1033,16 @@ class ImportReviewController extends ChangeNotifier {
           fundDrafts.add(FundDraft(
             kind: oc.kind,
             date: r.date,
-            amount: r.amount,
+            // A dividend with tax withheld settles the cash paid plus the
+            // tax: the statement shows only the cash.
+            amount: oc.withheldMinor > 0
+                ? r.amount + oc.withheldMinor / 100.0
+                : r.amount,
             personId: oc.personId,
             accountId: fundAccountId!,
             note: expenseDescriptionFor(r),
             loanId: oc.loanId,
+            withheld: oc.withheldMinor / 100.0,
           ));
           continue;
         }
@@ -1128,6 +1133,7 @@ class ImportReviewController extends ChangeNotifier {
           amount: l.txn.credit,
           personId: l.ownerIn!.personId,
           accountId: fundAccountId!,
+          sourceName: l.ownerIn!.sourceName,
           note: ownerReceiptNoteFor(l),
         ));
       }

@@ -25,6 +25,10 @@ class ReportSettings {
   final int openingCashMinor;
   final DateTime? openingCashDate;
 
+  /// True for a partnership: the profit and loss then ends with an
+  /// appropriation of profit between the partners.
+  final bool partnership;
+
   const ReportSettings({
     this.financialYearStartMonth = 1,
     this.vatEnabled = false,
@@ -32,6 +36,23 @@ class ReportSettings {
     this.estimatedTaxRatePercent = 0,
     this.openingCashMinor = 0,
     this.openingCashDate,
+    this.partnership = false,
+  });
+}
+
+/// A partner's share of one year's profit (positive) or loss (negative),
+/// as shared in the people register. Voided shares are not passed in.
+class ReportPartnerShare {
+  final String personId;
+  final String name;
+  final DateTime date;
+  final int amountMinor;
+
+  const ReportPartnerShare({
+    required this.personId,
+    required this.name,
+    required this.date,
+    required this.amountMinor,
   });
 }
 
@@ -268,6 +289,10 @@ class ReportInput {
   final List<FloatEntry> fundCashIn;
   final List<FloatEntry> fundCashOut;
 
+  /// Profit and loss shared with the partners (a partnership only). Read by
+  /// the appropriation of profit on the profit and loss.
+  final List<ReportPartnerShare> partnerShares;
+
   /// The result of matching old typed balance receipts to their sales, from
   /// [LegacyBalanceResolver.resolve].
   final LegacyResolution legacy;
@@ -286,6 +311,7 @@ class ReportInput {
     this.pettyCashAutoFrom,
     this.fundCashIn = const [],
     this.fundCashOut = const [],
+    this.partnerShares = const [],
     this.legacy = const LegacyResolution(entries: [], baseOutstanding: {}),
   });
 }

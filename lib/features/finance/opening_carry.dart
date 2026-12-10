@@ -310,6 +310,7 @@ ReportInput withOpeningStock(ReportInput input, OpeningBalances opening) {
     pettyCashAutoFrom: input.pettyCashAutoFrom,
     fundCashIn: input.fundCashIn,
     fundCashOut: input.fundCashOut,
+    partnerShares: input.partnerShares,
     legacy: input.legacy,
   );
 }

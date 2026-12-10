@@ -358,6 +358,16 @@ class _ManagerReportsPageState extends State<ManagerReportsPage> {
               row('Net profit before tax', s.netProfitMinor, bold: true),
               row('Estimated tax', s.estimatedTaxMinor),
               row('Net profit after tax', s.netProfitAfterTaxMinor, bold: true),
+              if (d.pnl.showAppropriation) ...[
+                const Divider(),
+                Text('Appropriation of profit',
+                    style: textTheme.titleSmall),
+                const SizedBox(height: 4),
+                for (final a in d.pnl.appropriation)
+                  row('Shared with ${a.name}', a.amountMinor),
+                row('Profit not yet shared', d.pnl.notYetSharedMinor,
+                    bold: true),
+              ],
               const Divider(),
               row('Cash in', s.cashInMinor),
               row('Cash out', s.cashOutMinor),

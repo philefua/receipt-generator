@@ -7,7 +7,9 @@ import 'package:provider/provider.dart';
 
 import '../../../state/app_state_controller.dart';
 import '../../finance/business_profile_repository.dart';
+import '../../finance/cama_rules.dart';
 import '../../finance/finance_repository.dart';
+import '../../finance/fund_math.dart' show dividendPayableMinor, expenseOwedMinor;
 import '../../finance/funds_repository.dart';
 import '../../finance/loan_repository.dart';
 import '../../finance/models/expense_category.dart';
@@ -1520,7 +1522,8 @@ class _StatementImportTabState extends State<StatementImportTab>
   /// One line saying how a credit from an owner was classified.
   String _receiptLine(OwnerClass c) {
     final type = BusinessProfileRepository.instance.profile.type;
-    final who = OwnersRepository.instance.byId(c.personId)?.name;
+    final who = OwnersRepository.instance.byId(c.personId)?.name ??
+        (c.sourceName.isEmpty ? null : c.sourceName);
     return '${FundKind.label(c.kind, type)}'
         '${who == null ? '' : ' from $who'} (not income)';
   }
@@ -1780,16 +1783,38 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
   String? _personId;
   String? _loanId;
 
+  /// Tax withheld on a dividend paid, as typed. Empty means none.
+  final TextEditingController _withheld = TextEditingController();
+
+  @override
+  void dispose() {
+    _withheld.dispose();
+    super.dispose();
+  }
+
+  /// The tax withheld in minor units: zero when nothing is typed, null when
+  /// what is typed is not an amount.
+  int? get _withheldMinor {
+    final t = _withheld.text.replaceAll(',', '').trim();
+    if (t.isEmpty) return 0;
+    final v = double.tryParse(t);
+    if (v == null || !v.isFinite || v < 0) return null;
+    return (v * 100).round();
+  }
+
   @override
   void initState() {
     super.initState();
     _type = BusinessProfileRepository.instance.profile.type;
-    final allowed = FundKind.allowedFor(_type);
+    final allowed = FundKind.acceptedFor(_type);
     _kinds = [
-      for (final k in OwnerClass.kinds)
+      for (final k in OwnerClass.statementKinds)
         if (allowed.contains(k)) k,
     ];
     final init = widget.initial;
+    if (init != null && init.withheldMinor > 0) {
+      _withheld.text = (init.withheldMinor / 100).toStringAsFixed(2);
+    }
     if (init != null && _kinds.contains(init.kind)) {
       _kind = init.kind;
       _personId = init.personId;
@@ -1807,6 +1832,18 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
     if (kind == FundKind.directorAdvance) return p.hasRole(OwnerRole.director);
     if (kind == FundKind.loanRepayment) {
       return FundsRepository.instance.ownerLoansFor(p.id).isNotEmpty;
+    }
+    if (kind == FundKind.dividendPaid) {
+      // Only a shareholder with a declared dividend still unpaid on the day.
+      return p.hasRole(OwnerRole.shareholder) &&
+          dividendPayableMinor(FundsRepository.instance.all(), p.id,
+                  asOf: widget.row.date) >
+              0;
+    }
+    if (kind == FundKind.expenseRepaid) {
+      return expenseOwedMinor(FundsRepository.instance.all(),
+              personId: p.id, asOf: widget.row.date) >
+          0;
     }
     return true;
   }
@@ -1856,6 +1893,14 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
       return 'No one is owed on a loan. Enter the loan under '
           'Director/Shareholder Funds first.';
     }
+    if (kind == FundKind.dividendPaid) {
+      return 'No shareholder has a declared dividend still unpaid on this '
+          'date. Declare the dividend under Director/Shareholder Funds first.';
+    }
+    if (kind == FundKind.expenseRepaid) {
+      return 'The business owes no one for expenses they paid, as at this '
+          'date. Enter the expense under Director/Shareholder Funds first.';
+    }
     return 'No one is in the people register. Add the owner first.';
   }
 
@@ -1868,6 +1913,7 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
     final needLoanChoice = loans.length > 1;
     final ready = kind != null &&
         _personId != null &&
+        _withheldMinor != null &&
         (!needLoanChoice || _loanId != null);
     final dayFmt = DateFormat('d MMM yyyy');
 
@@ -1913,6 +1959,11 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
               if (kind != null) ...[
                 const SizedBox(height: 4),
                 Text(FundKind.help(kind), style: theme.textTheme.bodySmall),
+                if (kind == FundKind.directorAdvance) ...[
+                  const SizedBox(height: 4),
+                  Text(camaAdvanceEntryWarning,
+                      style: TextStyle(color: theme.colorScheme.error)),
+                ],
                 const SizedBox(height: 12),
                 if (people.isEmpty)
                   Text(_noOneText(kind),
@@ -1955,6 +2006,26 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
                     onChanged: (v) => setState(() => _loanId = v),
                   ),
                 ],
+                if (kind == FundKind.dividendPaid) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _withheld,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: InputDecoration(
+                      labelText: 'Tax withheld (optional)',
+                      helperText: 'The statement shows only the cash paid. '
+                          'If tax was withheld, enter it: the dividend '
+                          'settled is the cash plus this.',
+                      helperMaxLines: 3,
+                      errorText: _withheldMinor == null
+                          ? 'Enter an amount, or leave it empty'
+                          : null,
+                      border: const OutlineInputBorder(),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                ],
               ],
             ],
             const SizedBox(height: 16),
@@ -1979,6 +2050,9 @@ class _OwnerClassSheetState extends State<_OwnerClassSheet> {
                                       ? loans.single.loan.id
                                       : (_loanId ?? ''))
                                   : '',
+                              withheldMinor: kind == FundKind.dividendPaid
+                                  ? (_withheldMinor ?? 0)
+                                  : 0,
                             )),
                     child: const Text('Use this'),
                   ),
@@ -2012,18 +2086,36 @@ class _OwnerReceiptSheetState extends State<_OwnerReceiptSheet> {
   late final String _type = BusinessProfileRepository.instance.profile.type;
   late final List<String> _kinds = [
     for (final k in OwnerClass.incomingKinds)
-      if (FundKind.allowedFor(_type).contains(k)) k,
+      if (FundKind.acceptedFor(_type).contains(k)) k,
   ];
   late String? _kind = widget.row.ownerIn?.kind;
   late String? _personId =
       widget.row.ownerIn?.personId ?? widget.suggestedPersonId;
+
+  /// Who gave an outside grant. Starts as the name on the statement.
+  late final TextEditingController _source = TextEditingController(
+    text: (widget.row.ownerIn?.sourceName.isNotEmpty ?? false)
+        ? widget.row.ownerIn!.sourceName
+        : _clip(widget.row.title.trim()),
+  );
+
+  static String _clip(String s) => s.length <= FundsRepository.maxNameLength
+      ? s
+      : s.substring(0, FundsRepository.maxNameLength);
+
+  @override
+  void dispose() {
+    _source.dispose();
+    super.dispose();
+  }
 
   List<OwnerPerson> _people() {
     final owners = OwnersRepository.instance;
     if (!owners.isReady) return const [];
     return [
       for (final p in owners.active())
-        if ((_kind != FundKind.shares || p.hasRole(OwnerRole.shareholder)) &&
+        if (((_kind != FundKind.shares && _kind != FundKind.depositForShares) ||
+                p.hasRole(OwnerRole.shareholder)) &&
             (_kind != FundKind.advanceReturned ||
                 p.hasRole(OwnerRole.director)))
           p,
@@ -2044,8 +2136,12 @@ class _OwnerReceiptSheetState extends State<_OwnerReceiptSheet> {
     final kind = _kind;
     final people = _people();
     final person = people.any((p) => p.id == _personId) ? _personId : null;
-    final ready =
-        kind != null && (person != null || kind == FundKind.undecided);
+    final isGrant = kind == FundKind.outsideGrant;
+    final source = _source.text.trim();
+    final ready = kind != null &&
+        (isGrant
+            ? source.isNotEmpty && source.length <= FundsRepository.maxNameLength
+            : (person != null || kind == FundKind.undecided));
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
@@ -2084,7 +2180,17 @@ class _OwnerReceiptSheetState extends State<_OwnerReceiptSheet> {
             if (kind != null) ...[
               Text(FundKind.help(kind), style: theme.textTheme.bodySmall),
               const SizedBox(height: 12),
-              if (people.isEmpty)
+              if (isGrant)
+                TextField(
+                  controller: _source,
+                  maxLength: FundsRepository.maxNameLength,
+                  decoration: const InputDecoration(
+                    labelText: 'Who gave it',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                )
+              else if (people.isEmpty)
                 const Text('No one suitable is in the people register.')
               else
                 DropdownButtonFormField<String>(
@@ -2108,7 +2214,10 @@ class _OwnerReceiptSheetState extends State<_OwnerReceiptSheet> {
               onPressed: !ready
                   ? null
                   : () => Navigator.of(context)
-                      .pop(OwnerClass(kind: kind, personId: person ?? '')),
+                      .pop(OwnerClass(
+                      kind: kind,
+                      personId: isGrant ? '' : (person ?? ''),
+                      sourceName: isGrant ? source : '')),
               child: const Text('Use this'),
             ),
             TextButton(

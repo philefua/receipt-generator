@@ -2,6 +2,7 @@ import 'package:hive/hive.dart';
 
 import 'accounts_repository.dart';
 import 'business_profile_repository.dart';
+import 'cama_rules.dart';
 import 'dividend_withholding.dart';
 import 'finance_boxes.dart';
 import 'finance_repository.dart';
@@ -824,6 +825,8 @@ class FundsRepository {
     } else if (d.kind == FundKind.allotDeposit) {
       warning = 'Now update the shareholding in the people register to match, '
           'and file the return of allotment with the CAC.';
+    } else if (d.kind == FundKind.directorAdvance) {
+      warning = camaAdvanceEntryWarning;
     }
 
     // The Loans register half. Saved first, so a refusal there stops the whole
@@ -1071,6 +1074,19 @@ class FundsRepository {
             index: i,
             message: 'No dividend is declared for $name to that amount on '
                 '${ymd(bad)}.',
+          );
+        }
+      }
+
+      if (d.kind == FundKind.expenseRepaid) {
+        final bad = firstNegativeExpenseOwedDate(
+            [...existing, ...pending], entry.personId);
+        if (bad != null) {
+          final name = owners.byId(entry.personId)?.name ?? 'this person';
+          return (
+            index: i,
+            message: 'The business does not owe $name that much for expenses '
+                'they paid on ${ymd(bad)}.',
           );
         }
       }

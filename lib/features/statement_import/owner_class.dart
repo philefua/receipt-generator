@@ -17,10 +17,21 @@ class OwnerClass {
   /// only outstanding loan.
   final String loanId;
 
+  /// For a grant from outside the business: who gave the money, as text. An
+  /// outside grant has no person. Empty for every other kind.
+  final String sourceName;
+
+  /// For a dividend paid: the tax withheld, in minor units. The statement
+  /// shows the cash paid, so the dividend settled is that plus this. Zero
+  /// when no tax was withheld, and for every other kind.
+  final int withheldMinor;
+
   const OwnerClass({
     required this.kind,
     required this.personId,
     this.loanId = '',
+    this.sourceName = '',
+    this.withheldMinor = 0,
   });
 
   bool get isLoanRepayment => kind == FundKind.loanRepayment;
@@ -35,12 +46,25 @@ class OwnerClass {
     FundKind.drawings,
   ];
 
-  /// What money received from an owner can be (a credit on the statement).
+  /// What a debit on a bank statement can be classified as: the kinds above,
+  /// plus paying a dividend that was declared and paying a person back for an
+  /// expense they paid. Only the statement importer offers these two, so
+  /// [kinds] stays as the list the other screens use.
+  static const List<String> statementKinds = [
+    ...kinds,
+    FundKind.dividendPaid,
+    FundKind.expenseRepaid,
+  ];
+
+  /// What money received can be (a credit on the statement). A credit is
+  /// never classified by the app on its own: the user marks it.
   static const List<String> incomingKinds = [
     FundKind.directorLoan,
     FundKind.shares,
+    FundKind.depositForShares,
     FundKind.capital,
     FundKind.ownerGrant,
+    FundKind.outsideGrant,
     FundKind.undecided,
     FundKind.advanceReturned,
   ];
@@ -50,8 +74,11 @@ class OwnerClass {
       other is OwnerClass &&
       other.kind == kind &&
       other.personId == personId &&
-      other.loanId == loanId;
+      other.loanId == loanId &&
+      other.sourceName == sourceName &&
+      other.withheldMinor == withheldMinor;
 
   @override
-  int get hashCode => Object.hash(kind, personId, loanId);
+  int get hashCode =>
+      Object.hash(kind, personId, loanId, sourceName, withheldMinor);
 }

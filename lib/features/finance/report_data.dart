@@ -169,6 +169,14 @@ class ExpensesSection {
 
 // ---- Profit and loss -------------------------------------------------------
 
+/// What one partner was given of the profit (or loss) in the period.
+class PnlAppropriation {
+  final String name;
+  final int amountMinor;
+
+  const PnlAppropriation({required this.name, required this.amountMinor});
+}
+
 class PnlSection {
   final int revenueMinor;
 
@@ -211,6 +219,20 @@ class PnlSection {
   final int estimatedTaxMinor;
   final int netProfitAfterTaxMinor;
 
+  /// A partnership only: true when the profit and loss shows how the net
+  /// profit was shared between the partners, and what is not yet shared.
+  final bool showAppropriation;
+
+  /// Each partner's share of profit (or loss) saved in the period, in the
+  /// order the shares were first saved.
+  final List<PnlAppropriation> appropriation;
+
+  /// Everything shared with the partners in the period.
+  int get sharedMinor => appropriation.fold(0, (t, a) => t + a.amountMinor);
+
+  /// Net profit before tax less what was shared: still to be shared.
+  int get notYetSharedMinor => netProfitBeforeTaxMinor - sharedMinor;
+
   const PnlSection({
     required this.revenueMinor,
     this.vatOnSalesMinor = 0,
@@ -231,6 +253,8 @@ class PnlSection {
     required this.netProfitBeforeTaxMinor,
     required this.estimatedTaxMinor,
     required this.netProfitAfterTaxMinor,
+    this.showAppropriation = false,
+    this.appropriation = const [],
   });
 }
 

@@ -8,6 +8,7 @@ import 'balance_repository.dart';
 import 'bank_ledger.dart';
 import 'balance_sheet.dart';
 import 'business_profile_repository.dart';
+import 'cama_rules.dart';
 import 'dividend_withholding.dart';
 import 'finance_boxes.dart';
 import 'fund_math.dart';
@@ -357,6 +358,20 @@ Position buildPosition(OpeningBalances opening) {
         },
         nameOf: (id) => people[id]?.name ?? 'an unknown person',
       ));
+    }
+
+    // Advances to directors: what each one still owes. CAMA 2020 restricts
+    // loans to directors, so the balance sheet warns while any is outstanding.
+    if (company) {
+      final advances = <DirectorAdvance>[];
+      for (final person in OwnersRepository.instance.all()) {
+        final own = funds.where((e) => e.personId == person.id);
+        final due = fundTotal(own, FundKind.directorAdvance, start, today) -
+            fundTotal(own, FundKind.advanceReturned, start, today);
+        if (due > 0) advances.add((name: person.name, minor: due));
+      }
+      final cama = camaDirectorAdvanceWarning(advances, carryMoney);
+      if (cama != null) warnings.add(cama);
     }
 
     // Cash flow. Entries classifying a cash-out are left out: the report

@@ -894,6 +894,28 @@ class _Builder {
       refs.pnlTax = w.ref(1, tax);
     }
 
+    // A partnership: how the net profit was shared between the partners. The
+    // shared lines are what was saved in the period; the rest is not yet
+    // shared. Sharing is on net profit before tax, as in the balance sheet.
+    if (p.showAppropriation) {
+      l.blank();
+      l.heading('Appropriation of profit');
+      final shareRows = <int>[
+        for (final a in p.appropriation)
+          l.put('Shared with ${a.name}',
+              minor: a.amountMinor,
+              note: 'Profit (or loss) shared for the year, in the people '
+                  'register'),
+      ];
+      final shared = shareRows.map(_Lines.cell).join('-');
+      l.put('Profit not yet shared',
+          f: shareRows.isEmpty
+              ? _Lines.cell(npbt)
+              : '${_Lines.cell(npbt)}-$shared',
+          bold: true,
+          note: 'Net profit before tax less what has been shared');
+    }
+
     refs.pnlGross = w.ref(1, gp);
     refs.pnlDirect = w.ref(1, direct);
     refs.pnlDep = w.ref(1, dep);

@@ -475,7 +475,25 @@ class _Builder {
     final npbt = operatingProfit - loanTotals.interestMinor;
     final rate = input.settings.estimatedTaxRatePercent;
     final tax = (rate > 0 && npbt > 0) ? ((npbt * rate) / 100).round() : 0;
+    // Appropriation of profit (a partnership): what was shared with each
+    // partner in the period, by partner, in the order first saved.
+    final sharedByPartner = <String, int>{};
+    final partnerNames = <String, String>{};
+    if (input.settings.partnership) {
+      for (final s in input.partnerShares) {
+        if (!_in(s.date, from, to)) continue;
+        sharedByPartner[s.personId] =
+            (sharedByPartner[s.personId] ?? 0) + s.amountMinor;
+        partnerNames.putIfAbsent(s.personId, () => s.name);
+      }
+    }
     final pnl = PnlSection(
+      showAppropriation: input.settings.partnership,
+      appropriation: [
+        for (final e in sharedByPartner.entries)
+          PnlAppropriation(
+              name: partnerNames[e.key] ?? 'A partner', amountMinor: e.value),
+      ],
       revenueMinor: sales.revenueMinor,
       vatOnSalesMinor: vatOnSales,
       inputVatRecoverableMinor: inputVatRecoverable,

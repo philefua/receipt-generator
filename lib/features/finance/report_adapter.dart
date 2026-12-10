@@ -7,14 +7,17 @@ import 'balance_math.dart';
 import 'balance_repository.dart';
 import 'cash_settlements.dart';
 import 'finance_boxes.dart';
+import 'business_profile_repository.dart';
 import 'finance_repository.dart';
 import 'fund_math.dart' show fundFloatEntries;
 import 'funds_repository.dart';
 import 'legacy_balance_resolver.dart';
 import 'loan_repository.dart';
+import 'owners_repository.dart';
 import 'petty_cash_repository.dart';
 import 'models/asset.dart';
 import 'models/asset_category.dart';
+import 'models/business_profile.dart';
 import 'models/expense.dart';
 import 'models/expense_category.dart';
 import 'models/finance_settings.dart';
@@ -88,6 +91,11 @@ class ReportAdapter {
       pettyCashOuts: PettyCashRepository.instance.allCashOuts(),
       pettyCashAutoFrom: PettyCashRepository.instance.autoSalesFrom,
       fundEntries: FundsRepository.instance.all(),
+      partnership: BusinessProfileRepository.instance.profile.type ==
+          BusinessType.partnership,
+      partnerNames: {
+        for (final p in OwnersRepository.instance.all()) p.id: p.name,
+      },
     );
   }
 
@@ -120,6 +128,8 @@ class ReportAdapter {
     List<PettyCashCashOut> pettyCashOuts = const [],
     DateTime? pettyCashAutoFrom,
     List<FundEntry> fundEntries = const [],
+    bool partnership = false,
+    Map<String, String> partnerNames = const {},
   }) {
     final reportReceipts = [for (final r in receipts) _receipt(r)];
 
@@ -167,7 +177,21 @@ class ReportAdapter {
         estimatedTaxRatePercent: financeSettings.estimatedTaxRatePercent,
         openingCashMinor: BalanceMath.toMinor(financeSettings.openingCashBalance),
         openingCashDate: financeSettings.openingCashDate,
+        partnership: partnership,
       ),
+      partnerShares: [
+        if (partnership)
+          for (final e in fundEntries)
+            if (!e.isVoided && FundKind.isProfitShare(e.kind))
+              ReportPartnerShare(
+                personId: e.personId,
+                name: partnerNames[e.personId] ?? 'A partner',
+                date: e.date,
+                amountMinor: e.kind == FundKind.profitShare
+                    ? e.amountMinor
+                    : -e.amountMinor,
+              ),
+      ],
       receipts: reportReceipts,
       expenses: [
         for (final e in expenses) _expense(e, expenseCategoryNames),
