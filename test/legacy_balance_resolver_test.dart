@@ -98,29 +98,6 @@ void main() {
     });
   });
 
-  group('3-digit sale codes (serial update)', () {
-    test('a typed 3-digit code links like a 2-digit one', () {
-      final r = run([
-        sale('ZKq001', d17), // owes 6000
-        sale('ZKr001', d18,
-            total: 6000, deposit: 6000, items: ['Balance for ZKq001']),
-      ]);
-      final e = entryOf(r, 'ZKr001');
-      expect(e.status, LegacyStatus.linkedAuto);
-      expect(e.originalCode, 'ZKq001');
-    });
-
-    test('ZKq001 and ZKq01 are different receipts', () {
-      final r = run([
-        sale('ZKq01', d17),
-        sale('ZKq001', d17),
-        sale('ZKr001', d18,
-            total: 6000, deposit: 6000, items: ['Balance ZKq01']),
-      ]);
-      expect(entryOf(r, 'ZKr001').originalCode, 'ZKq01');
-    });
-  });
-
   group('typos and missing numbers', () {
     test('one wrong character is a suggestion, never auto-linked', () {
       final r = run([

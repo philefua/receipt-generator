@@ -274,12 +274,11 @@ class _Origin {
 class LegacyBalanceResolver {
   LegacyBalanceResolver._();
 
-  /// Receipt numbers look like ZKq01 or ZKq001: year letter, month letter
-  /// A-L, day letter (a-z for 1-26, A-E for 27-31), then the daily serial.
-  /// Sales made before the 3-digit update have two digits, later sales three.
-  /// Phase 5 balance receipts keep two digits and add "-B".
+  /// Receipt numbers look like ZKq01: year letter, month letter A-L, day
+  /// letter (a-z for 1-26, A-E for 27-31), two-digit serial. Phase 5 balance
+  /// receipts add "-B".
   static final RegExp _strictToken = RegExp(
-      r'(?<![A-Za-z0-9])[A-Z][A-L][a-zA-E]\d{2,3}(?:-B)?(?![A-Za-z0-9])');
+      r'(?<![A-Za-z0-9])[A-Z][A-L][a-zA-E]\d{2}(?:-B)?(?![A-Za-z0-9])');
 
   /// Used only when no strict token exists, to catch typos such as "zkq01",
   /// "ZKq1" or "ZKq001".

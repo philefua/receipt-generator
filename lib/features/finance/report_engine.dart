@@ -381,21 +381,11 @@ class _Builder {
         balanceAtTimeMinor: r.balanceAtTimeMinor,
         revenueMinor: _revenueOf(r),
         status: status,
-        issuedAt: r.issuedAt,
       ));
     }
-    // Same day: order by the time saved, not by code text, because old
-    // 2-digit and new 3-digit codes sort wrongly as text.
     salesRows.sort((a, b) {
       final d = a.date.compareTo(b.date);
-      if (d != 0) return d;
-      final ta = a.issuedAt;
-      final tb = b.issuedAt;
-      if (ta != null && tb != null) {
-        final t = ta.compareTo(tb);
-        if (t != 0) return t;
-      }
-      return a.code.compareTo(b.code);
+      return d != 0 ? d : a.code.compareTo(b.code);
     });
     final sales = _buildSales(salesRows);
 
