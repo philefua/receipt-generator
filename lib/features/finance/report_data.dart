@@ -22,6 +22,10 @@ class SalesRow {
   /// balance payment (unmatched).
   final String status;
 
+  /// When the receipt was saved. Used only to order receipts within a day
+  /// (old 2-digit and new 3-digit codes do not sort correctly as text).
+  final DateTime? issuedAt;
+
   const SalesRow({
     required this.date,
     required this.code,
@@ -33,6 +37,7 @@ class SalesRow {
     required this.balanceAtTimeMinor,
     required this.revenueMinor,
     required this.status,
+    this.issuedAt,
   });
 }
 

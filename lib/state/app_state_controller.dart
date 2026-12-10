@@ -8,7 +8,7 @@ import '../models/business_settings.dart';
 import '../models/cart_item.dart';
 import '../models/product_preset.dart';
 import '../models/receipt.dart';
-import '../utils/discount_code_util.dart';
+import '../utils/receipt_code_formatter.dart';
 
 class AppStateController extends ChangeNotifier {
   static const String _settingsBoxName = 'settings_box';
@@ -292,16 +292,14 @@ class AppStateController extends ChangeNotifier {
   double get totalPayable =>
       double.parse((subtotal - discountAmount).toStringAsFixed(2));
 
-  int _nextDailyCounter(DateTime now) {
-    final todayKey = now.year * 10000 + now.month * 100 + now.day;
-    final s = settings;
-    if (s.lastReceiptCounterDate != todayKey) {
-      s.lastReceiptCounterDate = todayKey;
-      s.dailyReceiptCounter = 0;
-    }
-    s.dailyReceiptCounter += 1;
-    return s.dailyReceiptCounter;
-  }
+  /// Every receipt code saved so far (sales and balance receipts).
+  Iterable<String> get _savedCodes =>
+      _receiptsBox.values.map((r) => r.receiptCode);
+
+  /// Sale receipts that can still be made today (limit 999 a day). The
+  /// serial is worked out from the saved receipts, so nothing is stored.
+  int saleReceiptsLeftToday([DateTime? now]) =>
+      ReceiptCodeFormatter.remainingFor(now ?? DateTime.now(), _savedCodes);
 
   Future<Receipt> finalizeAndSaveReceipt({
     required String cashierName,
@@ -319,11 +317,19 @@ class AppStateController extends ChangeNotifier {
     }
 
     final now = DateTime.now();
-    final counter = _nextDailyCounter(now);
-    final code = DiscountCodeUtil.generateReceiptCode(
-      date: now,
-      dailyOrderNumber: counter,
-    );
+    final savedCodes = _savedCodes.toSet();
+    final serial = ReceiptCodeFormatter.nextSerialFor(now, savedCodes);
+    if (serial > ReceiptCodeFormatter.maxPerDay) {
+      throw const ReceiptSaveException(ReceiptCodeFormatter.limitMessage);
+    }
+    final code = ReceiptCodeFormatter.build(date: now, serial: serial);
+    // Safety net: never save a code that is already in the history.
+    if (savedCodes.contains(code)) {
+      throw ReceiptSaveException(
+        'Receipt number $code is already in use. No receipt was saved. '
+        'Please try again.',
+      );
+    }
 
     final frozenItems = _cart
         .map((c) => ReceiptItem(
@@ -364,7 +370,6 @@ class AppStateController extends ChangeNotifier {
     );
 
     await _receiptsBox.add(receipt);
-    await settings.save();
 
     clearCart();
     return receipt;

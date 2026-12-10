@@ -7,6 +7,7 @@ import '../models/receipt.dart';
 import '../services/thermal_printer_service.dart';
 import '../services/whatsapp_share_service.dart';
 import '../state/app_state_controller.dart';
+import '../utils/receipt_code_formatter.dart';
 import '../widgets/receipt_preview_widget.dart';
 import 'product_picker_page.dart';
 
@@ -510,6 +511,7 @@ class _FrontendPageState extends State<FrontendPage> {
     final hasPartialDeposit = _depositController.text.trim().isNotEmpty &&
         (double.tryParse(_depositController.text.trim()) ?? 0) > 0 &&
         balanceOwed > 0;
+    final receiptsLeft = controller.saleReceiptsLeftToday();
 
     return Card(
       child: Padding(
@@ -622,11 +624,17 @@ class _FrontendPageState extends State<FrontendPage> {
                 if (value != null) setState(() => _paymentMethod = value);
               },
             ),
+            if (receiptsLeft <= ReceiptCodeFormatter.warnWhenLeft) ...[
+              const SizedBox(height: 16),
+              _dailyLimitNotice(receiptsLeft),
+            ],
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
-                onPressed: (_customerFieldsValid && controller.cart.isNotEmpty)
+                onPressed: (_customerFieldsValid &&
+                        controller.cart.isNotEmpty &&
+                        receiptsLeft > 0)
                     ? () => _processReceipt(context)
                     : null,
                 icon: const Icon(Icons.receipt_long_outlined),
@@ -637,6 +645,31 @@ class _FrontendPageState extends State<FrontendPage> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Shown from receipt 990 onward, and as a block once 999 is reached.
+  Widget _dailyLimitNotice(int left) {
+    final blocked = left <= 0;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: blocked ? Colors.red.shade50 : Colors.amber.shade50,
+        border: Border.all(
+          color: blocked ? Colors.red.shade200 : Colors.amber.shade400,
+        ),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        blocked
+            ? ReceiptCodeFormatter.limitMessage
+            : '$left receipt${left == 1 ? '' : 's'} left today '
+                '(limit ${ReceiptCodeFormatter.maxPerDay} a day).',
+        style: TextStyle(
+          fontWeight: FontWeight.bold,
+          color: blocked ? Colors.red.shade800 : Colors.brown.shade800,
         ),
       ),
     );
