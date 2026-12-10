@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../../../state/app_state_controller.dart';
 import '../accounts_repository.dart';
+import '../balance_sheet_builder.dart' show profitBetween;
 import '../business_profile_repository.dart';
 import '../finance_repository.dart';
 import '../fund_math.dart';
@@ -14,7 +15,9 @@ import '../models/date_text.dart';
 import '../models/expense_category.dart';
 import '../models/fund_entry.dart';
 import '../models/owner_person.dart';
+import '../opening_balances.dart';
 import '../owners_repository.dart';
+import '../profit_sharing.dart';
 import '../widgets/account_picker.dart';
 import '../../statement_import/screens/past_owner_payments_page.dart';
 import 'owner_cash_outs_page.dart';
@@ -124,18 +127,25 @@ class _FundsPageState extends State<FundsPage> {
   // ---- void ------------------------------------------------------------------
 
   Future<void> _void(FundEntry e) async {
+    final wholeYear = FundKind.isProfitShare(e.kind);
     final reasonCtl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Void this entry?'),
+        title: Text(wholeYear
+            ? 'Void the profit shared for ${ymd(e.date)}?'
+            : 'Void this entry?'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('${FundKind.label(e.kind, _type)}, ${_money(e.amountMinor)}, '
-                  '${ymd(e.date)}. It stays in the list as voided and no longer counts.'),
+              Text(wholeYear
+                  ? 'This voids every partner\'s share for the year ended '
+                      '${ymd(e.date)}, so the year can be shared again. The '
+                      'entries stay in the list as voided.'
+                  : '${FundKind.label(e.kind, _type)}, ${_money(e.amountMinor)}, '
+                      '${ymd(e.date)}. It stays in the list as voided and no longer counts.'),
               const SizedBox(height: 8),
               TextField(
                 controller: reasonCtl,
@@ -159,8 +169,10 @@ class _FundsPageState extends State<FundsPage> {
     final reason = reasonCtl.text;
     // reasonCtl.dispose();
     if (ok != true || !mounted) return;
-    final err = await _funds.voidEntry(e.id, reason);
-    _snack(err ?? 'Entry voided.');
+    final err = wholeYear
+        ? await _funds.voidProfitShare(e.date, reason)
+        : await _funds.voidEntry(e.id, reason);
+    _snack(err ?? (wholeYear ? 'Profit sharing voided.' : 'Entry voided.'));
     if (mounted) setState(() {});
   }
 
@@ -209,6 +221,255 @@ class _FundsPageState extends State<FundsPage> {
         },
       ),
     );
+  }
+
+  /// Partnership only: shares the profit (or loss) for a year between the
+  /// partners and lists the years already shared.
+  Widget _profitShareCard() {
+    if (_type != BusinessType.partnership) return const SizedBox.shrink();
+    final shared = _funds.profitSharedDates().toList()
+      ..sort((a, b) => b.compareTo(a));
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Share the profit between partners',
+                style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(
+              'At the end of a year, the profit (or loss) is shared by each '
+              'partner\'s profit share and credited to their current account. '
+              'No money moves.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            for (final d in shared)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text('Shared for the year ended ${ymd(d)}'),
+                trailing: TextButton(
+                  onPressed: () => _voidSharedYear(d),
+                  child: const Text('Void'),
+                ),
+              ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _shareProfit,
+                child: const Text('Share the profit for a year'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _voidSharedYear(DateTime yearEnd) async {
+    final reasonCtl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Void the profit shared for ${ymd(yearEnd)}?'),
+        content: TextField(
+          controller: reasonCtl,
+          autofocus: true,
+          maxLength: FundsRepository.maxReasonLength,
+          decoration: const InputDecoration(labelText: 'Reason (required)'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Void')),
+        ],
+      ),
+    );
+    final reason = reasonCtl.text;
+    if (ok != true || !mounted) return;
+    final err = await _funds.voidProfitShare(yearEnd, reason);
+    _snack(err ?? 'Profit sharing voided.');
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _shareProfit() async {
+    final opening = OpeningBalancesRepository.instance.confirmed;
+    if (opening == null) {
+      _snack('Confirm the opening balances first.');
+      return;
+    }
+    final profile = BusinessProfileRepository.instance.profile;
+    final today = onlyDate(DateTime.now());
+    final openDate = onlyDate(opening.date);
+    final done = _funds.profitSharedDates();
+    final options = profile.hasYearEnd
+        ? [
+            for (final d in yearEndsBetween(
+                day: profile.yearEndDay,
+                month: profile.yearEndMonth,
+                from: openDate,
+                to: today))
+              if (!done.contains(d)) d
+          ].reversed.toList()
+        : <DateTime>[];
+    if (profile.hasYearEnd && options.isEmpty) {
+      _snack('Every financial year that has ended is already shared.');
+      return;
+    }
+
+    DateTime? yearEnd = options.isEmpty ? null : options.first;
+    final profitCtl = TextEditingController();
+    String? error;
+
+    // The profit since the last year shared (or the opening date).
+    DateTime periodStart(DateTime end) {
+      DateTime? last;
+      for (final d in done) {
+        if (d.isBefore(end) && (last == null || d.isAfter(last))) last = d;
+      }
+      return last == null
+          ? openDate
+          : DateTime(last.year, last.month, last.day + 1);
+    }
+
+    void suggest(DateTime end) {
+      final from = periodStart(end);
+      final profit = end.isBefore(from) ? 0 : profitBetween(opening, from, end);
+      profitCtl.text = (profit / 100).toStringAsFixed(2);
+    }
+
+    if (yearEnd != null) suggest(yearEnd);
+
+    final people = OwnersRepository.instance.all();
+    List<Widget> preview(DateTime? end) {
+      if (end == null) return const [];
+      final bp = <String, int>{
+        for (final p in people)
+          if (p.profitShareBpAt(end) > 0) p.id: p.profitShareBpAt(end),
+      };
+      final problem = profitShareProblem(bp);
+      if (problem != null) {
+        return [
+          Text(problem,
+              style: TextStyle(color: Theme.of(context).colorScheme.error))
+        ];
+      }
+      final v = double.tryParse(profitCtl.text.replaceAll(',', '').trim());
+      if (v == null || v == 0) return const [];
+      return [
+        for (final l in planProfitShares((v * 100).round(), bp))
+          Text('${_personName(l.personId)} '
+              '(${(l.basisPoints / 100).toStringAsFixed(2)}%): '
+              '${_money(l.amountMinor)}'),
+      ];
+    }
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Share the profit for a year'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (options.isNotEmpty)
+                  DropdownButtonFormField<DateTime>(
+                    initialValue: yearEnd,
+                    decoration:
+                        const InputDecoration(labelText: 'Year ended'),
+                    items: [
+                      for (final d in options)
+                        DropdownMenuItem(value: d, child: Text(ymd(d))),
+                    ],
+                    onChanged: (d) => setLocal(() {
+                      yearEnd = d;
+                      error = null;
+                      if (d != null) suggest(d);
+                    }),
+                  )
+                else
+                  OutlinedButton(
+                    onPressed: () async {
+                      final d = await showDatePicker(
+                        context: ctx,
+                        initialDate: today,
+                        firstDate: openDate,
+                        lastDate: today,
+                        helpText: 'Last day of the year to share',
+                      );
+                      if (d == null) return;
+                      setLocal(() {
+                        yearEnd = onlyDate(d);
+                        error = null;
+                        suggest(yearEnd!);
+                      });
+                    },
+                    child: Text(yearEnd == null
+                        ? 'Choose the last day of the year'
+                        : 'Year ended ${ymd(yearEnd!)}'),
+                  ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: profitCtl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true, signed: true),
+                  decoration: InputDecoration(
+                    labelText: 'Profit to share (a loss is negative)',
+                    prefixText: _symbol.isEmpty ? null : '$_symbol ',
+                    helperText: 'Worked out from the profit and loss. Change '
+                        'it if your accountant adjusts the profit.',
+                  ),
+                  onChanged: (_) => setLocal(() => error = null),
+                ),
+                const SizedBox(height: 8),
+                ...preview(yearEnd),
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(error!,
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.error)),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                final v =
+                    double.tryParse(profitCtl.text.replaceAll(',', '').trim());
+                if (yearEnd == null) {
+                  setLocal(() => error = 'Choose the year to share.');
+                } else if (v == null || v == 0) {
+                  setLocal(() => error = 'Enter the profit or loss to share.');
+                } else {
+                  Navigator.of(ctx).pop(true);
+                }
+              },
+              child: const Text('Share'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final profitText = profitCtl.text;
+    final chosen = yearEnd;
+    if (ok != true || chosen == null || !mounted) return;
+    final v = double.tryParse(profitText.replaceAll(',', '').trim());
+    if (v == null) return;
+    final err = await _funds.shareProfit(
+        yearEnd: chosen, profitMinor: (v * 100).round());
+    _snack(err ?? 'Profit shared between the partners.');
+    if (mounted) setState(() {});
   }
 
   /// Allotments whose return has not been filed with the CAC yet, each with a
@@ -491,7 +752,11 @@ class _FundsPageState extends State<FundsPage> {
                     const PopupMenuItem(
                         value: 'clear_filing',
                         child: Text('Clear CAC filing date')),
-                  const PopupMenuItem(value: 'void', child: Text('Void')),
+                  PopupMenuItem(
+                      value: 'void',
+                      child: Text(FundKind.isProfitShare(e.kind)
+                          ? 'Void the year\'s profit sharing'
+                          : 'Void')),
                 ],
               ),
           ],
@@ -551,6 +816,7 @@ class _FundsPageState extends State<FundsPage> {
           const SizedBox(height: 12),
           _ownerCashCard(),
           _pastOwnerPaymentsCard(),
+          _profitShareCard(),
           _cacCard(),
           _summaryCard(entries),
           _peopleCard(entries),

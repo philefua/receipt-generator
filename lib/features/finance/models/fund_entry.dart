@@ -53,6 +53,21 @@ class FundKind {
   /// Money paid against a declared dividend. Money out.
   static const String dividendPaid = 'dividend_paid';
 
+  // Partnership profit sharing (Phase 6b). Made by "Share the profit for a
+  // year", never typed in. No money moves: the year's profit is credited to
+  // each partner's current account, or a loss is debited to it.
+
+  /// A partner's share of a year's profit.
+  static const String profitShare = 'profit_share';
+
+  /// A partner's share of a year's loss.
+  static const String lossShare = 'loss_share';
+
+  static const List<String> profitShareKinds = [profitShare, lossShare];
+
+  /// True for the two kinds made by sharing a year's profit or loss.
+  static bool isProfitShare(String k) => k == profitShare || k == lossShare;
+
   /// The four kinds above.
   static const List<String> shareDividendKinds = [
     depositForShares,
@@ -82,6 +97,7 @@ class FundKind {
     paidForBusiness,
     expenseRepaid,
     ...shareDividendKinds,
+    ...profitShareKinds,
   ];
 
   /// The kinds each business type can record, in the order the form shows
@@ -194,7 +210,8 @@ class FundKind {
       k != nonCashAsset &&
       k != paidForBusiness &&
       k != allotDeposit &&
-      k != dividendDeclared;
+      k != dividendDeclared &&
+      !isProfitShare(k);
 
   /// True when the entry can carry a number of shares and their nominal
   /// value: money for shares (optional) and an allotment (required).
@@ -241,6 +258,10 @@ class FundKind {
         return 'Dividend declared';
       case dividendPaid:
         return 'Dividend paid';
+      case profitShare:
+        return 'Share of profit';
+      case lossShare:
+        return 'Share of loss';
       case capital:
         return type == BusinessType.partnership
             ? 'Capital put in by a partner'
@@ -289,6 +310,10 @@ class FundKind {
         return 'A dividend the company has decided to pay a shareholder. No money moves yet: it is owed until you record the payment.';
       case dividendPaid:
         return 'Pays a shareholder a dividend already declared. It cannot be more than what is declared and not yet paid.';
+      case profitShare:
+        return 'A partner\'s share of the profit for a year, credited to their current account. No money moves.';
+      case lossShare:
+        return 'A partner\'s share of the loss for a year, taken off their current account. No money moves.';
       case ownerGrant:
         return 'Money an owner gave and does not want back. Not a loan.';
       case outsideGrant:

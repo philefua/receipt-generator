@@ -20,6 +20,7 @@ import 'models/petty_cash_out.dart';
 import 'owners_repository.dart';
 import 'petty_cash_repository.dart';
 import 'petty_cash_math.dart' show CashOutReason, pettyCashPaidFrom;
+import 'profit_sharing.dart';
 import 'tax_payables.dart';
 
 /// One entry to be saved, for [FundsRepository.add].
@@ -260,6 +261,116 @@ class FundsRepository {
     } catch (_) {
       return null;
     }
+  }
+
+  // ---- Partnership profit sharing --------------------------------------------
+
+  /// The year ends for which profit (or loss) is shared and not voided.
+  Set<DateTime> profitSharedDates() => {
+        for (final e in all())
+          if (FundKind.isProfitShare(e.kind) && !e.isVoided) e.date,
+      };
+
+  /// Shares [profitMinor] (negative for a loss) for the year ended [yearEnd]
+  /// between the partners, one entry each, by the profit shares on that day.
+  /// All the entries are saved or none. No money moves. Returns an error
+  /// message, or null.
+  Future<String?> shareProfit(
+      {required DateTime yearEnd,
+      required int profitMinor,
+      DateTime? now}) async {
+    final b = box;
+    if (b == null) return _unavailable;
+    if (BusinessProfileRepository.instance.profile.type !=
+        BusinessType.partnership) {
+      return 'Profit is shared between partners, in a partnership.';
+    }
+    final clock = now ?? DateTime.now();
+    final day = dateOnly(yearEnd);
+    if (day.isAfter(dateOnly(clock))) {
+      return 'The year end cannot be in the future.';
+    }
+    if (profitMinor == 0) return 'There is no profit or loss to share.';
+    if (profitSharedDates().contains(day)) {
+      return 'Profit for the year ended ${ymd(day)} is already shared. Void '
+          'it first to share it again.';
+    }
+    final bp = <String, int>{
+      for (final p in OwnersRepository.instance.all())
+        if (p.profitShareBpAt(day) > 0) p.id: p.profitShareBpAt(day),
+    };
+    final problem = profitShareProblem(bp);
+    if (problem != null) return problem;
+
+    final loss = profitMinor < 0;
+    final note = loss
+        ? 'Share of the loss for the year ended ${ymd(day)}'
+        : 'Share of the profit for the year ended ${ymd(day)}';
+    var stamp = clock.microsecondsSinceEpoch;
+    final saved = <String>[];
+    for (final line in planProfitShares(profitMinor, bp)) {
+      if (line.amountMinor == 0) continue;
+      while (b.containsKey('$idPrefix$stamp')) {
+        stamp++;
+      }
+      final id = '$idPrefix$stamp';
+      final entry = FundEntry(
+        id: id,
+        kind: loss ? FundKind.lossShare : FundKind.profitShare,
+        date: day,
+        createdAt: clock,
+        amountMinor: line.amountMinor.abs(),
+        personId: line.personId,
+        note: note,
+      );
+      try {
+        await b.put(id, entry.toJsonString());
+        saved.add(id);
+      } catch (_) {
+        for (final done in saved) {
+          try {
+            await b.delete(done);
+          } catch (_) {}
+        }
+        return 'Could not save the profit sharing. Please try again.';
+      }
+    }
+    return null;
+  }
+
+  /// Voids every profit (or loss) share dated [yearEnd], so the year can be
+  /// shared again. All are voided or none. Returns an error message, or null.
+  Future<String?> voidProfitShare(DateTime yearEnd, String reason,
+      {DateTime? now}) async {
+    final b = box;
+    if (b == null) return _unavailable;
+    final clean = reason.trim();
+    if (clean.isEmpty) return 'Enter the reason for voiding.';
+    if (clean.length > maxReasonLength) {
+      return 'The reason is too long (at most $maxReasonLength characters).';
+    }
+    final day = dateOnly(yearEnd);
+    final live = [
+      for (final e in all())
+        if (FundKind.isProfitShare(e.kind) && !e.isVoided && e.date == day) e
+    ];
+    if (live.isEmpty) return 'No profit shared for ${ymd(day)} was found.';
+    final clock = now ?? DateTime.now();
+    final done = <FundEntry>[];
+    for (final e in live) {
+      try {
+        await b.put(e.id, e.voided(clock, clean).toJsonString());
+        done.add(e);
+      } catch (_) {
+        for (final d in done) {
+          try {
+            await b.put(d.id, d.toJsonString());
+          } catch (_) {}
+        }
+        return 'Could not void the profit sharing. Please try again.';
+      }
+    }
+    return null;
   }
 
   // ---- CAC return of allotment -----------------------------------------------
@@ -1073,6 +1184,11 @@ class FundsRepository {
     final e = byId(id);
     if (e == null) return 'That entry could not be found.';
     if (e.isVoided) return 'This entry is already voided.';
+    if (FundKind.isProfitShare(e.kind)) {
+      return 'Profit is shared for the whole year at once, so it is voided '
+          'for the whole year too. Void the profit shared for '
+          '${ymd(e.date)}.';
+    }
     final clean = reason.trim();
     if (clean.isEmpty) return 'Enter the reason for voiding.';
     if (clean.length > maxReasonLength) {

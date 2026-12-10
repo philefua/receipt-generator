@@ -25,6 +25,7 @@ import 'opening_carry.dart';
 import 'owners_repository.dart';
 import 'petty_cash_math.dart';
 import 'petty_cash_repository.dart';
+import 'profit_sharing.dart';
 import 'reconciliation.dart';
 import 'share_dividend_lines.dart';
 import 'statements.dart';
@@ -260,6 +261,27 @@ Position buildPosition(OpeningBalances opening) {
         BusinessProfileRepository.instance.profile.depositForSharesAsLiability;
     final depositForShares = open('share_deposit') + sd.depositsHeldMinor;
 
+    // Profit shared with the partners moves from "not yet shared" into each
+    // partner's current account, so equity as a whole is unchanged.
+    final partnerShares = <String, int>{};
+    if (BusinessProfileRepository.instance.profile.type ==
+        BusinessType.partnership) {
+      var netShared = 0;
+      for (final person in OwnersRepository.instance.all()) {
+        final mine = partnerProfitShareMinor(funds, person.id, start, today);
+        if (mine == 0) continue;
+        var key = '$partnerCurrentPrefix${person.name}';
+        while (partnerShares.containsKey(key)) {
+          key = '$key ';
+        }
+        partnerShares[key] = mine;
+        netShared += mine;
+      }
+      if (netShared != 0) {
+        partnerShares['Less profit shared with partners'] = -netShared;
+      }
+    }
+
     final sheet = BalanceSheet({
       ...carried.assets,
       'Cash taken by owner, not yet classified': notClassified,
@@ -296,6 +318,7 @@ Position buildPosition(OpeningBalances opening) {
               fund(FundKind.dividend) +
               sd.dividendsDeclaredMinor +
               drawingsBooked),
+      ...partnerShares,
     });
 
     // Dividends and drawings above what retained earnings can bear.
@@ -365,4 +388,14 @@ Position buildPosition(OpeningBalances opening) {
 
   return (
       sheet: sheet, warnings: warnings, data: data, funds: funds, flow: flow);
+}
+
+/// Net profit (before tax, as in the profit and loss) from [from] to [to].
+/// Used to suggest the amount to share between partners for a year.
+int profitBetween(OpeningBalances opening, DateTime from, DateTime to) {
+  final input = ReportAdapter.fromHive();
+  final data = ReportEngine.generate(
+      withOpeningStock(input, opening), ReportPeriod.custom(from, to),
+      generatedAt: DateTime.now());
+  return data.pnl.netProfitBeforeTaxMinor;
 }

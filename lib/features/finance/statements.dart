@@ -57,7 +57,8 @@ Map<String, int> cashFlow({
   };
 }
 
-/// Each partner's capital: opening, money in, drawings and closing.
+/// Each partner's capital and current account: opening, money in, drawings,
+/// the share of profit or loss and closing.
 Map<String, int> partnerEquity(Iterable<FundEntry> funds, String id,
     int opening, DateTime from, DateTime to) {
   final own = funds.where((e) => e.personId == id);
@@ -70,10 +71,14 @@ Map<String, int> partnerEquity(Iterable<FundEntry> funds, String id,
               e.date.isBefore(DateTime(to.year, to.month, to.day + 1))),
           FundKind.treatmentCapital);
   final drawn = fundTotal(own, FundKind.drawings, from, to);
+  // Profit (or loss) shared with the partner. Left out until a year is shared,
+  // so a partnership that has not shared any profit reads as before.
+  final shared = partnerProfitShareMinor(own, id, from, to);
   return {
     'At start': opening,
     'Money and assets put in': added,
     'Drawings': -drawn,
-    'Today': opening + added - drawn,
+    if (shared != 0) 'Share of profit (or loss)': shared,
+    'Today': opening + added - drawn + shared,
   };
 }

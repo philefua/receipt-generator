@@ -554,3 +554,22 @@ Map<String, int> splitByShares(int totalMinor, Map<String, int> sharesByPerson) 
   }
   return parts;
 }
+
+/// A partner's share of profit less share of loss for entries dated from
+/// [from] to [to], inclusive, voided entries left out.
+int partnerProfitShareMinor(
+    Iterable<FundEntry> entries, String personId, DateTime from, DateTime to) {
+  final end = DateTime(to.year, to.month, to.day + 1);
+  var total = 0;
+  for (final e in entries) {
+    if (e.personId != personId ||
+        e.isVoided ||
+        e.date.isBefore(from) ||
+        !e.date.isBefore(end)) {
+      continue;
+    }
+    if (e.kind == FundKind.profitShare) total += e.amountMinor;
+    if (e.kind == FundKind.lossShare) total -= e.amountMinor;
+  }
+  return total;
+}

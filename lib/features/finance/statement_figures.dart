@@ -6,6 +6,7 @@ import 'business_profile_repository.dart';
 import 'models/business_profile.dart';
 import 'opening_balances.dart';
 import 'owners_repository.dart';
+import 'profit_sharing.dart';
 import 'statements.dart';
 
 /// Changes in equity and cash flow, for the screen and the Excel export.
@@ -26,7 +27,10 @@ import 'statements.dart';
     };
     final retained = {
       for (final e in equity.entries)
-        if (!starts.containsKey(e.key) && e.key != 'Capital contributions')
+        // Each partner's current account is shown in that partner's own block.
+        if (!starts.containsKey(e.key) &&
+            e.key != 'Capital contributions' &&
+            !e.key.startsWith(partnerCurrentPrefix))
           e.key: e.value,
     };
     final blocks = <String, Map<String, int>>{
