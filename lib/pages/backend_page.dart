@@ -9,6 +9,7 @@ import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../features/finance/widgets/finance_hub_card.dart';
 import '../models/product_preset.dart';
 import '../services/google_drive_service.dart';
 import '../services/google_sheets_service.dart';
@@ -266,6 +267,8 @@ class _BackendPageState extends State<BackendPage> {
                           const SizedBox(height: 16),
                           _buildExportCard(context),
                           const SizedBox(height: 16),
+                          const FinanceHubCard(),
+                          const SizedBox(height: 16),
                           _GoogleSyncCard(
                             onBuildExcelBytes: () =>
                                 _buildHistoryExcelBytes(
@@ -293,6 +296,8 @@ class _BackendPageState extends State<BackendPage> {
                 _ProductsSection(width: constraints.maxWidth),
                 const SizedBox(height: 16),
                 _buildExportCard(context),
+                const SizedBox(height: 16),
+                const FinanceHubCard(),
                 const SizedBox(height: 16),
                 _GoogleSyncCard(
                   onBuildExcelBytes: () =>
@@ -1254,12 +1259,16 @@ class _GoogleSyncCardState extends State<_GoogleSyncCard> {
         bytes: bytes,
         fileName: fileName,
       );
+
+      final message = result.message;
+      final success = result.success;
+
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(result.message),
+          content: Text(message),
           backgroundColor:
-              result.success ? Colors.green.shade700 : Colors.red.shade700,
+              success ? Colors.green.shade700 : Colors.red.shade700,
         ),
       );
     } catch (e) {

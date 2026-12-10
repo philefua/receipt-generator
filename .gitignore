@@ -46,3 +46,18 @@ app.*.map.json
 
 # Keystore and other sensitive credentials — never commit these
 /secrets/
+# Real bank statements used for local-only import tests (never commit)
+test/private_fixtures/
+
+# Working files handed between Claude sessions (project root only)
+/*.patch
+/*.zip
+/*-check*.txt
+/*-context.txt
+/*-git.txt
+/verify_output.txt
+
+# Terminal output, patches and zips exchanged with Claude (project root only)
+/*.txt
+/*.patch
+/*.zip

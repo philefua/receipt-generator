@@ -1,0 +1,37 @@
+{
+  "id": "providus_xlsx",
+  "schemaVersion": 1,
+  "detect": { "headers": ["TXN DATE", "VAL DATE", "REMARKS", "DEBIT", "CREDIT", "BALANCE"] },
+  "headerRow": "scan",
+  "metadata": {
+    "customerName": "CUST. NAME",
+    "accountNumber": "ACC. NO.",
+    "currency": "CURRENCY",
+    "startDate": "START DATE",
+    "endDate": "END DATE",
+    "opening": "OPENING BAL.",
+    "closing": "CLOSING BAL."
+  },
+  "footer": {
+    "totalDebit": "TOTAL DEBIT",
+    "totalCredit": "TOTAL CREDIT",
+    "debitCount": "DEB. COUNT",
+    "creditCount": "CRED. COUNT"
+  },
+  "dateFormat": "dd-MM-yyyy",
+  "columns": {
+    "date": "TXN DATE",
+    "description": "REMARKS",
+    "debit": "DEBIT",
+    "credit": "CREDIT",
+    "balance": "BALANCE"
+  },
+  "ignoreColumns": ["VAL DATE"],
+  "amountSign": "separateColumns",
+  "hasBalance": true,
+  "feeLink": {
+    "strategy": "reference",
+    "refRegex": "\\d{20,}",
+    "feeLabels": ["COMMISSION", "STAMP DUTY", "VAT"]
+  }
+}

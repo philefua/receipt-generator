@@ -6,6 +6,9 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import 'features/finance/backup_service.dart';
+import 'features/finance/finance_boxes.dart';
+import 'features/finance/widgets/log_expense_action.dart';
 import 'models/business_settings.dart';
 import 'models/license_state.dart';
 import 'models/product_preset.dart';
@@ -29,9 +32,15 @@ Future<void> main() async {
   Hive.registerAdapter(ReceiptItemAdapter());
   Hive.registerAdapter(ReceiptAdapter());
   Hive.registerAdapter(LicenseStateAdapter());
+  FinanceBoxes.registerAdapters();
+  // Finishes a restore the manager staged earlier. Must run before any box
+  // is opened. Never throws.
+  await BackupService.applyPendingRestore();
 
   final controller = AppStateController();
   await controller.init();
+  await FinanceBoxes.openAll(); // never throws; finance is optional at launch
+  await BackupService.openMeta(); // remembers last backup / last restore
 
   runApp(
     ChangeNotifierProvider.value(
@@ -47,7 +56,7 @@ class ReceiptGeneratorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Receipt Generator',
+      title: 'Printiverse',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -251,6 +260,7 @@ class _RootShellState extends State<RootShell> {
               );
             },
           ),
+          const LogExpenseAction(),
           IconButton(
             tooltip: 'Receipt History',
             icon: const Icon(Icons.history_outlined),
