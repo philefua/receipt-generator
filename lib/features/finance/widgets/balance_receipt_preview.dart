@@ -122,6 +122,13 @@ class BalanceReceiptPreview extends StatelessWidget {
                 ),
               ),
             ),
+          if (view.settled)
+            for (final line in view.couponLines)
+              Text(
+                line,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 11, color: Colors.black87),
+              ),
           const SizedBox(height: 6),
           Text(
             'Payment: ${view.paymentMethod}',

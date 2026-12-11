@@ -127,6 +127,12 @@ Future<List<int>> buildBalanceReceiptBytes({
       'Fully paid',
       styles: const PosStyles(align: PosAlign.center, bold: true),
     ));
+    for (final line in view.couponLines) {
+      bytes.addAll(generator.text(
+        line,
+        styles: const PosStyles(align: PosAlign.center),
+      ));
+    }
   }
 
   bytes.addAll(generator.text(

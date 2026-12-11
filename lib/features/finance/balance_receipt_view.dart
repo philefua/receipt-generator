@@ -1,4 +1,5 @@
 import '../../models/receipt.dart';
+import '../coupons/coupon_lines.dart';
 import 'balance_math.dart';
 
 /// Everything a balance receipt shows, taken from the saved receipt itself so
@@ -24,6 +25,10 @@ class BalanceReceiptView {
   final int paidMinor;
   final int remainingMinor;
 
+  /// Set only when this receipt clears the sale's balance: the coupon
+  /// deadline for the original receipt (two short lines). Otherwise empty.
+  final List<String> couponLines;
+
   const BalanceReceiptView({
     required this.businessName,
     required this.currency,
@@ -37,6 +42,7 @@ class BalanceReceiptView {
     required this.previousMinor,
     required this.paidMinor,
     required this.remainingMinor,
+    this.couponLines = const <String>[],
   });
 
   factory BalanceReceiptView.fromReceipt(
@@ -60,6 +66,7 @@ class BalanceReceiptView {
       previousMinor: paid + remaining,
       paidMinor: paid,
       remainingMinor: remaining,
+      couponLines: CouponLines.balanceClearedLinesFor(receipt),
     );
   }
 
@@ -82,6 +89,9 @@ class BalanceReceiptView {
     if (settled) {
       b.writeln();
       b.writeln('Fully paid.');
+      if (couponLines.isNotEmpty) {
+        b.writeln(couponLines.join(' '));
+      }
     }
     b.writeln();
     b.writeln('Thank you for your patronage!');

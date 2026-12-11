@@ -28,6 +28,7 @@ class AppStateController extends ChangeNotifier {
   final List<CartItem> _cart = [];
   double _discountPercent = 0;
   AppliedCoupon? _appliedCoupon;
+  bool _saving = false;
   bool _initialized = false;
 
   bool get isInitialized => _initialized;
@@ -333,6 +334,8 @@ class AppStateController extends ChangeNotifier {
     return s.dailyReceiptCounter;
   }
 
+  /// Saves the sale as a receipt. One save runs at a time, so two taps (or two
+  /// callers) can never both consume the same coupon code.
   Future<Receipt> finalizeAndSaveReceipt({
     required String cashierName,
     required String customerName,
@@ -341,11 +344,56 @@ class AppStateController extends ChangeNotifier {
     String couponReference = '',
     double? depositPaid,
   }) async {
+    if (_saving) {
+      throw StateError('A receipt is already being saved.');
+    }
+    _saving = true;
+    try {
+      return await _finalizeAndSave(
+        cashierName: cashierName,
+        customerName: customerName,
+        customerWhatsapp: customerWhatsapp,
+        paymentMethod: paymentMethod,
+        couponReference: couponReference,
+        depositPaid: depositPaid,
+      );
+    } finally {
+      _saving = false;
+    }
+  }
+
+  Future<Receipt> _finalizeAndSave({
+    required String cashierName,
+    required String customerName,
+    required String customerWhatsapp,
+    required String paymentMethod,
+    required String couponReference,
+    required double? depositPaid,
+  }) async {
     if (_cart.isEmpty) {
       throw StateError('Cannot finalize an empty cart.');
     }
     if (customerName.trim().isEmpty || customerWhatsapp.trim().isEmpty) {
       throw StateError('Customer name and WhatsApp number are required.');
+    }
+
+    // Re-check the coupon now. There is no await from this check to the
+    // receipt write below, so a code used by another draft meanwhile, a
+    // balance that changed, or a code that expired is caught, and two drafts
+    // can never both consume one code. Saving the receipt IS the redemption.
+    var savedReference = couponReference.trim();
+    final applied = _appliedCoupon;
+    if (applied != null) {
+      final check = CouponService.instance.validateSync(
+        applied.code,
+        receipts: _receiptsBox.values,
+      );
+      if (!check.isValid || check.allowedPercent == null) {
+        clearCoupon();
+        throw CouponRejectedException(check);
+      }
+      _discountPercent = check.allowedPercent!.clamp(0, 100).toDouble();
+      savedReference = check.code;
     }
 
     final now = DateTime.now();
@@ -391,7 +439,7 @@ class AppStateController extends ChangeNotifier {
       customerName: customerName.trim(),
       customerWhatsapp: customerWhatsapp.trim(),
       paymentMethod: paymentMethod,
-      couponReference: couponReference.trim(),
+      couponReference: savedReference,
       depositPaid: resolvedDepositPaid,
       balanceOwed: resolvedBalanceOwed < 0 ? 0 : resolvedBalanceOwed,
       issuedCouponPercent: couponSettings.receiptCouponPercent,

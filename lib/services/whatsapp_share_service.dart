@@ -1,5 +1,6 @@
 import 'package:url_launcher/url_launcher.dart';
 
+import '../features/coupons/coupon_lines.dart';
 import '../models/business_settings.dart';
 import '../features/finance/balance_receipt_view.dart';
 import '../models/receipt.dart';
@@ -101,6 +102,10 @@ class WhatsappShareService {
       );
     }
 
+    if (receipt.couponReference.trim().isNotEmpty) {
+      buffer.writeln('Coupon used: ${receipt.couponReference.trim()}');
+    }
+
     buffer.writeln(
       'Total Payable: $currencySymbol${receipt.totalPayable.toStringAsFixed(2)}',
     );
@@ -112,6 +117,14 @@ class WhatsappShareService {
       buffer.writeln(
         'Balance Owed: $currencySymbol${receipt.balanceOwed.toStringAsFixed(2)}',
       );
+    }
+
+    final offerLines = CouponLines.saleOfferLinesFor(receipt);
+    if (offerLines.isNotEmpty) {
+      buffer.writeln();
+      for (final line in offerLines) {
+        buffer.writeln(line);
+      }
     }
 
     buffer.writeln();

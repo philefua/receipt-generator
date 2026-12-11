@@ -345,6 +345,17 @@ class _FrontendPageState extends State<FrontendPage> {
         context: context,
         builder: (_) => _ReceiptResultDialog(receipt: receipt),
       );
+    } on CouponRejectedException catch (e) {
+      if (!context.mounted) return;
+      setState(() => _couponError = e.message);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Coupon not accepted: ${e.message}. The discount was removed '
+            'and nothing was saved.',
+          ),
+        ),
+      );
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

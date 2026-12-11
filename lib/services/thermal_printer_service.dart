@@ -5,6 +5,7 @@ import 'package:esc_pos_utils_plus/esc_pos_utils_plus.dart';
 import 'package:flutter_classic_bluetooth/flutter_classic_bluetooth.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../features/coupons/coupon_lines.dart';
 import '../models/business_settings.dart';
 import '../features/finance/balance_receipt_printing.dart';
 import '../models/receipt.dart';
@@ -285,6 +286,17 @@ Future<bool> requestPermissions() async {
       'Payment: ${receipt.paymentMethod}',
       styles: const PosStyles(align: PosAlign.left, bold: true),
     ));
+
+    final offerLines = CouponLines.saleOfferLinesFor(receipt);
+    if (offerLines.isNotEmpty) {
+      bytes.addAll(generator.hr(ch: '-'));
+      for (var i = 0; i < offerLines.length; i++) {
+        bytes.addAll(generator.text(
+          offerLines[i],
+          styles: PosStyles(align: PosAlign.center, bold: i == 0),
+        ));
+      }
+    }
 
     if (business.footnote.isNotEmpty) {
       bytes.addAll(generator.hr(ch: '-'));

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../features/coupons/coupon_lines.dart';
 import '../models/business_settings.dart';
 import '../models/receipt.dart';
 
@@ -182,6 +183,15 @@ class ReceiptPreviewWidget extends StatelessWidget {
               color: Colors.black,
             ),
           ),
+          for (final line in CouponLines.saleOfferLinesFor(receipt))
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                line,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 11, color: Colors.black87),
+              ),
+            ),
           if (business.footnote.isNotEmpty) ...[
             const SizedBox(height: 10),
             const Divider(color: Colors.black26),

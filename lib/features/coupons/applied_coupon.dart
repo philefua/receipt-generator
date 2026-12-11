@@ -80,3 +80,16 @@ class CouponEntryGate {
     return message;
   }
 }
+
+/// Raised when saving a sale and the coupon it carries no longer passes the
+/// check (used by another draft, expired, balance changed, voided). Nothing
+/// was saved. [validation] holds the reason and the cashier message.
+class CouponRejectedException implements Exception {
+  final CouponValidation validation;
+  const CouponRejectedException(this.validation);
+
+  String get message => validation.message;
+
+  @override
+  String toString() => message;
+}
