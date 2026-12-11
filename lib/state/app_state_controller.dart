@@ -4,8 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../features/coupons/applied_coupon.dart';
 import '../features/coupons/coupon_boxes.dart';
 import '../features/coupons/coupon_math.dart';
+import '../features/coupons/coupon_service.dart';
 import '../features/coupons/trusted_clock.dart';
 import '../models/business_settings.dart';
 import '../models/cart_item.dart';
@@ -25,6 +27,7 @@ class AppStateController extends ChangeNotifier {
 
   final List<CartItem> _cart = [];
   double _discountPercent = 0;
+  AppliedCoupon? _appliedCoupon;
   bool _initialized = false;
 
   bool get isInitialized => _initialized;
@@ -222,6 +225,9 @@ class AppStateController extends ChangeNotifier {
 
   double get discountPercent => _discountPercent;
 
+  /// The coupon the cashier validated for this sale, or null.
+  AppliedCoupon? get appliedCoupon => _appliedCoupon;
+
   void addToCart(ProductPreset product, {int quantity = 1}) {
     final existingIndex = _cart.indexWhere((c) => c.presetId == product.id);
     if (existingIndex != -1) {
@@ -276,9 +282,31 @@ class AppStateController extends ChangeNotifier {
   void clearCart() {
     _cart.clear();
     _discountPercent = 0;
+    _appliedCoupon = null;
     notifyListeners();
   }
 
+  /// Uses a validated coupon for this sale. Its % becomes the sale's discount.
+  /// This and [clearCoupon] are the only ways the cashier screen changes the
+  /// discount. Throws [ArgumentError] when [validation] is not a valid check.
+  void applyCoupon(CouponValidation validation) {
+    final applied = AppliedCoupon.fromValidation(validation);
+    _appliedCoupon = applied;
+    _discountPercent = applied.percent.clamp(0, 100).toDouble();
+    notifyListeners();
+  }
+
+  /// Drops the coupon and its discount straight away.
+  void clearCoupon() {
+    if (_appliedCoupon == null && _discountPercent == 0) return;
+    _appliedCoupon = null;
+    _discountPercent = 0;
+    notifyListeners();
+  }
+
+  /// Kept for existing tests only. The cashier screen no longer calls it:
+  /// a discount now comes only from a validated coupon.
+  @visibleForTesting
   void setDiscountPercent(double percent) {
     if (percent < 0 || percent > 100) {
       throw ArgumentError('Discount percent must be between 0 and 100.');

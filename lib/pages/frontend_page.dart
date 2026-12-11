@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../features/coupons/applied_coupon.dart';
+import '../features/coupons/coupon_service.dart';
 import '../features/finance/widgets/balance_payment_button.dart';
 import '../models/product_preset.dart';
 import '../models/receipt.dart';
@@ -28,14 +30,14 @@ class _FrontendPageState extends State<FrontendPage> {
   final TextEditingController _itemPriceController = TextEditingController();
   final TextEditingController _quantityController =
       TextEditingController(text: '1');
-  final TextEditingController _discountController =
-      TextEditingController(text: '0');
   final TextEditingController _couponController = TextEditingController();
   final TextEditingController _depositController = TextEditingController();
 
   ProductPreset? _selectedPreset;
   String _paymentMethod = 'Cash';
   bool _customerFieldsValid = false;
+  bool _checkingCoupon = false;
+  String? _couponError;
 
   static final RegExp _whatsappFormatRegex = RegExp(r'^\+\d{8,15}$');
 
@@ -66,7 +68,6 @@ class _FrontendPageState extends State<FrontendPage> {
     _itemNameController.dispose();
     _itemPriceController.dispose();
     _quantityController.dispose();
-    _discountController.dispose();
     _couponController.dispose();
     _depositController.dispose();
     super.dispose();
@@ -139,11 +140,149 @@ class _FrontendPageState extends State<FrontendPage> {
     });
   }
 
-  void _applyDiscount(AppStateController controller, String value) {
-    final parsed = double.tryParse(value);
-    if (parsed != null && parsed >= 0 && parsed <= 100) {
-      controller.setDiscountPercent(parsed);
+  /// Editing the coupon box after a check drops the coupon and its discount
+  /// at once, so a changed code never keeps the old code's discount.
+  void _onCouponTextChanged(AppStateController controller, String value) {
+    final applied = controller.appliedCoupon;
+    if (applied != null && value.trim() != applied.code) {
+      controller.clearCoupon();
     }
+    setState(() => _couponError = null);
+  }
+
+  void _clearCouponEntry(AppStateController controller) {
+    controller.clearCoupon();
+    setState(() {
+      _couponController.clear();
+      _couponError = null;
+    });
+  }
+
+  Future<void> _validateCoupon(AppStateController controller) async {
+    if (_checkingCoupon) return;
+    final typed = _couponController.text;
+    controller.clearCoupon();
+    if (typed.trim().isEmpty) {
+      setState(() => _couponError = 'Enter a coupon code.');
+      return;
+    }
+    setState(() {
+      _checkingCoupon = true;
+      _couponError = null;
+    });
+    String? error;
+    try {
+      final result = await CouponService.instance.validate(typed);
+      if (!mounted) return;
+      if (result.isValid) {
+        controller.applyCoupon(result);
+      } else {
+        error = result.message;
+      }
+    } catch (_) {
+      error = 'Could not check the code. Please try again.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _checkingCoupon = false;
+      _couponError = error;
+    });
+  }
+
+  Widget _buildCouponEntry(AppStateController controller) {
+    final applied = controller.appliedCoupon;
+    final hasText = _couponController.text.isNotEmpty;
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _couponController,
+                textInputAction: TextInputAction.done,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: 'Coupon code (optional)',
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.local_offer_outlined),
+                  helperText: 'Codes are case-sensitive.',
+                  suffixIcon: hasText
+                      ? IconButton(
+                          tooltip: 'Clear coupon',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => _clearCouponEntry(controller),
+                        )
+                      : null,
+                ),
+                onChanged: (value) => _onCouponTextChanged(controller, value),
+                onSubmitted: (_) => _validateCoupon(controller),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: FilledButton(
+                onPressed:
+                    _checkingCoupon ? null : () => _validateCoupon(controller),
+                child: _checkingCoupon
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Validate'),
+              ),
+            ),
+          ],
+        ),
+        if (applied != null) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle_outline, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        applied.discountLine,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      Text(applied.validMessage),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ] else if (_couponError != null) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Icon(Icons.error_outline, color: scheme.error, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _couponError!,
+                  style: TextStyle(color: scheme.error),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
   }
 
   double _resolveDepositPaid(double totalPayable) {
@@ -169,6 +308,19 @@ class _FrontendPageState extends State<FrontendPage> {
       return;
     }
 
+    // A coupon box that was typed in but not validated (or edited since)
+    // must not be saved as a reference.
+    final couponBlock = CouponEntryGate.blockMessage(
+      typed: _couponController.text,
+      applied: controller.appliedCoupon,
+    );
+    if (couponBlock != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(couponBlock)),
+      );
+      return;
+    }
+
     final depositPaid = _resolveDepositPaid(controller.totalPayable);
 
     try {
@@ -177,15 +329,15 @@ class _FrontendPageState extends State<FrontendPage> {
         customerName: _customerNameController.text.trim(),
         customerWhatsapp: _customerWhatsappController.text.trim(),
         paymentMethod: _paymentMethod,
-        couponReference: _couponController.text.trim(),
+        couponReference: controller.appliedCoupon?.code ?? '',
         depositPaid: depositPaid,
       );
 
       if (!context.mounted) return;
       _customerNameController.clear();
       _customerWhatsappController.clear();
-      _discountController.text = '0';
       _couponController.clear();
+      _couponError = null;
       _depositController.clear();
       setState(() => _paymentMethod = 'Cash');
 
@@ -384,26 +536,7 @@ class _FrontendPageState extends State<FrontendPage> {
               ],
             ),
             const SizedBox(height: 12),
-            TextField(
-              controller: _discountController,
-              keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Overall Discount %',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.percent_outlined),
-              ),
-              onChanged: (value) => _applyDiscount(controller, value),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _couponController,
-              decoration: const InputDecoration(
-                labelText: 'Coupon Reference (optional)',
-                border: OutlineInputBorder(),
-                prefixIcon: Icon(Icons.local_offer_outlined),
-                hintText: 'e.g. SAVE10, Staff-Approved',
-              ),
-            ),
+            _buildCouponEntry(controller),
             const SizedBox(height: 12),
             ElevatedButton.icon(
               onPressed: () => _addItemToReceipt(context),
