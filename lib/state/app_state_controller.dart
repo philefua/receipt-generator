@@ -4,6 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:uuid/uuid.dart';
 
+import '../features/coupons/coupon_boxes.dart';
+import '../features/coupons/coupon_math.dart';
+import '../features/coupons/trusted_clock.dart';
 import '../models/business_settings.dart';
 import '../models/cart_item.dart';
 import '../models/product_preset.dart';
@@ -287,10 +290,9 @@ class AppStateController extends ChangeNotifier {
   double get subtotal => _cart.fold(0.0, (sum, item) => sum + item.lineTotal);
 
   double get discountAmount =>
-      double.parse((subtotal * (_discountPercent / 100)).toStringAsFixed(2));
+      CouponMath.discountAmount(subtotal, _discountPercent);
 
-  double get totalPayable =>
-      double.parse((subtotal - discountAmount).toStringAsFixed(2));
+  double get totalPayable => CouponMath.totalPayable(subtotal, discountAmount);
 
   int _nextDailyCounter(DateTime now) {
     final todayKey = now.year * 10000 + now.month * 100 + now.day;
@@ -345,6 +347,9 @@ class AppStateController extends ChangeNotifier {
       (resolvedTotalPayable - resolvedDepositPaid).toStringAsFixed(2),
     );
 
+    // The coupon this receipt's own code is worth, fixed now and never changed.
+    final couponSettings = CouponBoxes.settings;
+
     final receipt = Receipt(
       receiptCode: code,
       issuedAt: now,
@@ -361,10 +366,13 @@ class AppStateController extends ChangeNotifier {
       couponReference: couponReference.trim(),
       depositPaid: resolvedDepositPaid,
       balanceOwed: resolvedBalanceOwed < 0 ? 0 : resolvedBalanceOwed,
+      issuedCouponPercent: couponSettings.receiptCouponPercent,
+      issuedCouponValidDays: couponSettings.couponValidityDays,
     );
 
     await _receiptsBox.add(receipt);
     await settings.save();
+    await TrustedClock.instance.raise(); // never throws
 
     clearCart();
     return receipt;

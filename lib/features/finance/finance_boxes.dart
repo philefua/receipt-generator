@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
+import '../coupons/coupon_boxes.dart';
 import 'accounts_repository.dart';
 import 'finance_repository.dart';
 import 'funds_repository.dart';
@@ -28,6 +29,7 @@ import 'petty_cash_repository.dart';
 ///   6 FinanceSettings, 7 ExpenseCategory, 8 AssetCategory, 9 ReceiptLink,
 ///   10 StockCount, 11 Asset, 12 Loan, 13 LoanTransaction.
 ///   14 Expense (reworked in phase 4; the old typeId 5 Expense is retired).
+///   15 CouponCode, 16 CouponBatch, 17 CouponSettings (see CouponBoxes).
 class FinanceBoxes {
   FinanceBoxes._();
 
@@ -114,6 +116,7 @@ class FinanceBoxes {
     taxBox,
     reconciliationBox,
     settlementLinksBox,
+    ...CouponBoxes.allBoxNames,
   ];
 
   /// Names of boxes that failed to open on this launch, with the reason.
@@ -129,6 +132,8 @@ class FinanceBoxes {
     _register<Loan>(12, LoanAdapter());
     _register<LoanTransaction>(13, LoanTransactionAdapter());
     _register<Expense>(14, ExpenseAdapter());
+    CouponBoxes.registerAdapters();
+    failures.addAll(CouponBoxes.failures);
   }
 
   static void _register<T>(int typeId, TypeAdapter<T> adapter) {
@@ -167,6 +172,8 @@ class FinanceBoxes {
     await _open<dynamic>(taxBox);
     await _open<dynamic>(reconciliationBox);
     await _open<dynamic>(settlementLinksBox);
+    await CouponBoxes.openAll(); // never throws
+    failures.addAll(CouponBoxes.failures);
     // A person or an account used by a funds entry can only be made inactive.
     OwnersRepository.referenceCheck = FundsRepository.instance.usesPerson;
     AccountsRepository.referenceCheck = FundsRepository.instance.usesAccount;

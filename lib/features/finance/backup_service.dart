@@ -9,6 +9,9 @@ import 'package:path_provider/path_provider.dart';
 import '../../models/business_settings.dart';
 import '../../models/product_preset.dart';
 import '../../models/receipt.dart';
+import '../coupons/models/coupon_batch.dart';
+import '../coupons/models/coupon_code.dart';
+import '../coupons/models/coupon_settings.dart';
 import 'finance_boxes.dart';
 import 'finance_repository.dart';
 import 'models/asset.dart';
@@ -106,6 +109,9 @@ class BackupService {
     'owners_box': 'People register',
     'accounts_box': 'Bank accounts',
     'owner_funds_box': 'Director/Shareholder funds',
+    'coupons_box': 'Coupon codes',
+    'coupon_batches_box': 'Coupon batches',
+    'coupon_settings_box': 'Coupon settings',
   };
 
   static String labelFor(String name) => _labels[name] ?? name;
@@ -247,6 +253,9 @@ class BackupService {
       () => Hive.box<Loan>(name),
       () => Hive.box<LoanTransaction>(name),
       () => Hive.box<Expense>(name),
+      () => Hive.box<CouponCode>(name),
+      () => Hive.box<CouponBatch>(name),
+      () => Hive.box<CouponSettings>(name),
     ];
     for (final attempt in attempts) {
       try {

@@ -6,6 +6,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import 'features/coupons/trusted_clock.dart';
 import 'features/finance/backup_service.dart';
 import 'features/finance/finance_boxes.dart';
 import 'features/finance/widgets/log_expense_action.dart';
@@ -41,6 +42,7 @@ Future<void> main() async {
   await controller.init();
   await FinanceBoxes.openAll(); // never throws; finance is optional at launch
   await BackupService.openMeta(); // remembers last backup / last restore
+  await TrustedClock.instance.raise(); // coupon date check; never throws
 
   runApp(
     ChangeNotifierProvider.value(

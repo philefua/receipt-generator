@@ -80,13 +80,15 @@ class ReceiptAdapter extends TypeAdapter<Receipt> {
       balanceOwed: fields[14] as double,
       receiptType: fields[15] == null ? 'sale' : fields[15] as String,
       linkedReceiptId: fields[16] as String?,
+      issuedCouponPercent: fields[17] as double?,
+      issuedCouponValidDays: fields[18] as int?,
     );
   }
 
   @override
   void write(BinaryWriter writer, Receipt obj) {
     writer
-      ..writeByte(17)
+      ..writeByte(19)
       ..writeByte(0)
       ..write(obj.receiptCode)
       ..writeByte(1)
@@ -120,7 +122,11 @@ class ReceiptAdapter extends TypeAdapter<Receipt> {
       ..writeByte(15)
       ..write(obj.receiptType)
       ..writeByte(16)
-      ..write(obj.linkedReceiptId);
+      ..write(obj.linkedReceiptId)
+      ..writeByte(17)
+      ..write(obj.issuedCouponPercent)
+      ..writeByte(18)
+      ..write(obj.issuedCouponValidDays);
   }
 
   @override

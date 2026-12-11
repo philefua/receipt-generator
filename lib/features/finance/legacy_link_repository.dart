@@ -78,7 +78,11 @@ class LegacyLinkRepository {
           customerName: r.customerName,
           customerWhatsapp: r.customerWhatsapp,
           itemNames: [for (final i in r.items) i.name],
-          couponReference: r.couponReference,
+          // A receipt saved after the coupon update is never an old typed
+          // balance receipt, and its coupon reference is a coupon code, not
+          // balance wording. Hiding it stops a code such as ZKq05 from being
+          // read as "this receipt pays the balance of ZKq05".
+          couponReference: r.issuedCouponPercent != null ? '' : r.couponReference,
           totalMinor: BalanceMath.toMinor(r.totalPayable),
           depositMinor: BalanceMath.toMinor(r.depositPaid),
         ),

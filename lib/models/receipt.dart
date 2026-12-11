@@ -84,6 +84,18 @@ class Receipt extends HiveObject {
   @HiveField(16)
   final String? linkedReceiptId;
 
+  /// The discount % this receipt's own coupon code is worth to a future
+  /// customer. Set once when a sale is saved, from the coupon settings of
+  /// that moment, and never changed. Null on receipts saved before the coupon
+  /// update (they redeem at 2.5%) and on balance payments.
+  @HiveField(17)
+  final double? issuedCouponPercent;
+
+  /// How many days this receipt's code stays valid after the sale is fully
+  /// paid. Set once with [issuedCouponPercent]. Null on older receipts (21).
+  @HiveField(18)
+  final int? issuedCouponValidDays;
+
   static const String typeSale = 'sale';
   static const String typeBalancePayment = 'balance_payment';
 
@@ -107,5 +119,7 @@ class Receipt extends HiveObject {
     this.balanceOwed = 0,
     this.receiptType = 'sale',
     this.linkedReceiptId,
+    this.issuedCouponPercent,
+    this.issuedCouponValidDays,
   });
 }
