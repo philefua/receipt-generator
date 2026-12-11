@@ -11,7 +11,9 @@ import '../coupon_service.dart';
 import '../coupon_share.dart';
 import '../trusted_clock.dart';
 import 'coupon_batch_page.dart';
+import 'coupon_settings_page.dart';
 import 'coupon_share_buttons.dart';
+import 'redeemed_coupons_page.dart';
 
 /// Manager-only: make batches of discount codes, share them, and see how each
 /// batch is being used. Reached from the Finance card in the Manager Backend,
@@ -264,6 +266,54 @@ class _CouponCodesPageState extends State<CouponCodesPage> {
     );
   }
 
+  /// Settings and the Redeemed coupons list.
+  Widget _linksCard(BuildContext context) {
+    final settings = CouponBoxes.settings;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              settings.receiptCouponPercent <= 0
+                  ? 'Receipt-code discounts are off: new receipts give no coupon discount. Coupons are valid for ${settings.couponValidityDays} days.'
+                  : 'Receipt codes are worth ${CouponShare.formatPercent(settings.receiptCouponPercent)}%. Coupons are valid for ${settings.couponValidityDays} days.',
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const CouponSettingsPage(),
+                      ),
+                    );
+                    if (mounted) setState(() {});
+                  },
+                  icon: const Icon(Icons.tune),
+                  label: const Text('Coupon settings'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const RedeemedCouponsPage(),
+                    ),
+                  ),
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  label: const Text('Redeemed coupons'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _history(BuildContext context) {
     final batches = CouponAdmin.instance.batches();
     if (batches.isEmpty) {
@@ -320,6 +370,8 @@ class _CouponCodesPageState extends State<CouponCodesPage> {
                   _dateNotice(context),
                   const SizedBox(height: 16),
                 ],
+                _linksCard(context),
+                const SizedBox(height: 16),
                 _generateCard(context),
                 if (_result != null) ...[
                   const SizedBox(height: 16),

@@ -68,8 +68,9 @@ class CouponLines {
   }
 
   /// The deadline lines for a balance receipt that clears its sale's balance.
-  /// Empty when the receipt leaves a balance, is not a balance receipt, or its
-  /// sale cannot be found. "Settle with adjustment" has no receipt, so it
+  /// Empty when the receipt leaves a balance, is not a balance receipt, its
+  /// sale cannot be found, or that sale's code gives no discount (saved while
+  /// receipt-code discounts were 0%). "Settle with adjustment" has no receipt, so it
   /// prints nothing. [receipts] defaults to the receipts box.
   static List<String> balanceClearedLinesFor(
     Receipt balanceReceipt, {
@@ -90,6 +91,9 @@ class CouponLines {
         }
       }
       if (sale == null) return const <String>[];
+      // A sale saved while receipt-code discounts were 0% has no coupon.
+      final issued = sale.issuedCouponPercent;
+      if (issued != null && issued <= 0) return const <String>[];
 
       // The clearing receipt may not be in the box yet when it is printed.
       final withThis = all.any((r) => r.receiptCode == balanceReceipt.receiptCode)

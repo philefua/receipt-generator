@@ -26,6 +26,7 @@ enum CouponReason {
   ownReceipt,
   balanceOwing,
   notACoupon,
+  noDiscount,
 }
 
 /// Where a valid code came from.
@@ -102,6 +103,8 @@ class CouponValidation {
         return 'Receipt still has a balance owing';
       case CouponReason.notACoupon:
         return 'Not a valid coupon';
+      case CouponReason.noDiscount:
+        return 'This receipt has no coupon discount';
     }
   }
 }
@@ -267,7 +270,8 @@ class CouponService {
   /// list the caller already has; when omitted the receipts box is read.
   ///
   /// Order: trim; manager code (voided, used, expired); otherwise receipt code
-  /// (balance receipt, own sale, balance owing, used, expired); else not found.
+  /// (balance receipt, own sale, no discount, balance owing, used, expired);
+  /// else not found.
   CouponValidation validateSync(
     String input, {
     String? currentReceiptCode,
@@ -351,6 +355,17 @@ class CouponService {
       );
     }
 
+    // Saved while the manager had receipt-code discounts set to 0%: its code
+    // gives nothing, now or later.
+    final issued = sale.issuedCouponPercent;
+    if (issued != null && issued <= 0) {
+      return CouponValidation(
+        reason: CouponReason.noDiscount,
+        code: code,
+        source: CouponSource.receipt,
+      );
+    }
+
     // Fully paid: the existing balance logic, not a new calculation.
     final outstanding = BalanceRepository.outstandingByCode(all);
     if ((outstanding[code] ?? 0) != 0) {
@@ -371,14 +386,11 @@ class CouponService {
       );
     }
 
-    // The window runs from the day the sale became fully paid, for the days
-    // stored on the receipt (21 for a receipt from before the update).
-    final paid = TrustedClock.dateOnly(
-      PaidDate.forSale(sale, receipts: all, legacyLinked: legacyLinked),
+    final lastDay = receiptLastValidDay(
+      sale,
+      receipts: all,
+      legacyLinked: legacyLinked,
     );
-    final days =
-        sale.issuedCouponValidDays ?? CouponSettings.legacyValidityDays;
-    final lastDay = DateTime(paid.year, paid.month, paid.day + days);
     if (today.isAfter(lastDay)) {
       return CouponValidation(
         reason: CouponReason.expired,
@@ -400,6 +412,23 @@ class CouponService {
   // ---------------------------------------------------------------------
   // Helpers
   // ---------------------------------------------------------------------
+
+  /// The last day a sale's own code can be used: the day the sale became
+  /// fully paid plus the days stored on the receipt (21 for a receipt from
+  /// before the update). Read only from the receipt's own records, never
+  /// from the current settings. Call it for a fully paid sale.
+  static DateTime receiptLastValidDay(
+    Receipt sale, {
+    required Iterable<Receipt> receipts,
+    Iterable<LegacyBalanceEntry>? legacyLinked,
+  }) {
+    final paid = TrustedClock.dateOnly(
+      PaidDate.forSale(sale, receipts: receipts, legacyLinked: legacyLinked),
+    );
+    final days =
+        sale.issuedCouponValidDays ?? CouponSettings.legacyValidityDays;
+    return DateTime(paid.year, paid.month, paid.day + days);
+  }
 
   /// The receipt that used [code], if any: a receipt saved after the update
   /// (it has an issued percent) whose coupon reference is exactly [code].

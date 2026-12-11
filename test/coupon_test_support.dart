@@ -41,6 +41,7 @@ Future<Receipt> addSale({
   double? issuedPercent,
   int? issuedDays,
   String coupon = '',
+  double discountPercent = 0,
 }) async {
   final paid = deposit ?? total;
   final r = Receipt(
@@ -56,7 +57,7 @@ Future<Receipt> addSale({
       ),
     ],
     subtotal: total,
-    discountPercent: 0,
+    discountPercent: discountPercent,
     discountAmount: 0,
     totalPayable: total,
     cashierName: 'Front Desk',

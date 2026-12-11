@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:excel/excel.dart' as xls;
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
@@ -21,6 +20,7 @@ import 'pages/printer_setup_page.dart';
 import 'pages/receipt_history_page.dart';
 import 'services/google_drive_service.dart';
 import 'services/google_sheets_service.dart';
+import 'services/history_export.dart';
 import 'services/license_service.dart';
 import 'state/app_state_controller.dart';
 
@@ -171,66 +171,7 @@ class _RootShellState extends State<RootShell> {
   }
 
   Future<Uint8List> _buildHistoryExcelBytes(AppStateController controller) async {
-    final receipts = controller.receiptHistory;
-    final workbook = xls.Excel.createExcel();
-    const sheetName = 'Receipt History';
-    final sheet = workbook[sheetName];
-    if (workbook.getDefaultSheet() != null &&
-        workbook.getDefaultSheet() != sheetName) {
-      workbook.delete(workbook.getDefaultSheet()!);
-    }
-
-    final headers = [
-      'Receipt Code',
-      'Date',
-      'Time',
-      'Cashier',
-      'Customer',
-      'Customer WhatsApp',
-      'Items',
-      'Subtotal',
-      'Discount %',
-      'Discount Amount',
-      'Coupon Reference',
-      'Total Payable',
-      'Deposit Paid',
-      'Balance Owed',
-      'Payment Method',
-    ];
-    sheet.appendRow(headers.map((h) => xls.TextCellValue(h)).toList());
-
-    final dateFormat = DateFormat('yyyy-MM-dd');
-    final timeFormat = DateFormat('HH:mm:ss');
-
-    for (final receipt in receipts) {
-      final itemsSummary = receipt.items
-          .map((item) => '${item.name} x${item.quantity}')
-          .join(', ');
-
-      sheet.appendRow([
-        xls.TextCellValue(receipt.receiptCode),
-        xls.TextCellValue(dateFormat.format(receipt.issuedAt)),
-        xls.TextCellValue(timeFormat.format(receipt.issuedAt)),
-        xls.TextCellValue(receipt.cashierName),
-        xls.TextCellValue(receipt.customerName),
-        xls.TextCellValue(receipt.customerWhatsapp),
-        xls.TextCellValue(itemsSummary),
-        xls.DoubleCellValue(receipt.subtotal),
-        xls.DoubleCellValue(receipt.discountPercent),
-        xls.DoubleCellValue(receipt.discountAmount),
-        xls.TextCellValue(receipt.couponReference),
-        xls.DoubleCellValue(receipt.totalPayable),
-        xls.DoubleCellValue(receipt.depositPaid),
-        xls.DoubleCellValue(receipt.balanceOwed),
-        xls.TextCellValue(receipt.paymentMethod),
-      ]);
-    }
-
-    final bytes = workbook.encode();
-    if (bytes == null) {
-      throw Exception('Failed to encode Excel file.');
-    }
-    return Uint8List.fromList(bytes);
+    return HistoryExport.buildBytes(controller.receiptHistory);
   }
 
   @override

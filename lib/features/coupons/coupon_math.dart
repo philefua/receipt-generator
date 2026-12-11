@@ -34,6 +34,48 @@ class CouponMath {
   static double roundPercent(double percent) =>
       (percent * 10).roundToDouble() / 10;
 
+  /// Manager setting "Receipt-code discount %": 0 (receipt codes give no
+  /// discount), or the same range as a batch.
+  static const double minReceiptPercent = minBatchPercent;
+  static const double maxReceiptPercent = maxBatchPercent;
+
+  /// Manager setting "Coupon validity (days)": whole days.
+  static const int minValidityDays = 1;
+  static const int maxValidityDays = 365;
+
+  /// Checks the two Manager coupon settings. Returns a message for the
+  /// manager, or null when both are fine.
+  static String? validateSettingsInput({
+    required double? receiptPercent,
+    required int? validityDays,
+  }) {
+    if (receiptPercent == null ||
+        receiptPercent.isNaN ||
+        receiptPercent.isInfinite) {
+      return 'Enter the receipt-code discount %: 0 for no discount, or '
+          'from 0.5 to 50.';
+    }
+    if (receiptPercent != 0 &&
+        (receiptPercent < minReceiptPercent ||
+            receiptPercent > maxReceiptPercent)) {
+      return 'The receipt-code discount must be 0 (no discount) or from '
+          '0.5% to 50%.';
+    }
+    if (!hasAtMostOneDecimal(receiptPercent)) {
+      return 'The receipt-code discount can have at most one decimal place, '
+          'for example 2.5.';
+    }
+    if (validityDays == null) {
+      return 'Enter how many days a coupon stays valid, from '
+          '$minValidityDays to $maxValidityDays.';
+    }
+    if (validityDays < minValidityDays || validityDays > maxValidityDays) {
+      return 'Coupon validity must be from $minValidityDays to '
+          '$maxValidityDays days.';
+    }
+    return null;
+  }
+
   /// Checks the two inputs of "generate a batch". Returns a message for the
   /// manager, or null when both are fine.
   static String? validateBatchInput({
