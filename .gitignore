@@ -61,3 +61,7 @@ test/private_fixtures/
 /*.txt
 /*.patch
 /*.zip
+phase-*.txt
+phase-*.zip
+phase*-context.zip
+phase*-context/

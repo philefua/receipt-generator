@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../coupons/coupon_boxes.dart';
+import '../../coupons/screens/coupon_codes_page.dart';
 import '../asset_repository.dart';
 import '../backup_service.dart';
 import '../finance_boxes.dart';
@@ -270,6 +272,22 @@ class _FinanceHubCardState extends State<FinanceHubCard> {
                 },
                 icon: const Icon(Icons.account_balance_outlined),
                 label: const Text('Loans'),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (CouponBoxes.codes != null && CouponBoxes.batches != null) ...[
+              OutlinedButton.icon(
+                onPressed: () {
+                  try {
+                    Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => const CouponCodesPage()));
+                  } catch (_) {
+                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                        content: Text('Could not open Coupon Codes.')));
+                  }
+                },
+                icon: const Icon(Icons.confirmation_number_outlined),
+                label: const Text('Coupon Codes'),
               ),
               const SizedBox(height: 8),
             ],
