@@ -2,9 +2,43 @@ import 'package:esc_pos_utils_plus/esc_pos_utils_plus.dart';
 
 import '../../models/business_settings.dart';
 import '../../models/receipt.dart';
+import 'balance_math.dart';
 import 'balance_receipt_view.dart';
 
 const int _paperWidthChars = 32;
+
+/// The printer only encodes Latin-1. Replace anything it cannot print so one
+/// stray symbol never aborts the whole receipt.
+String _safe(String s) {
+  const swaps = <String, String>{
+    '\u20A6': 'N',
+    '\u2018': "'",
+    '\u2019': "'",
+    '\u201C': '"',
+    '\u201D': '"',
+    '\u2013': '-',
+    '\u2014': '-',
+    '\u2026': '...',
+  };
+  final b = StringBuffer();
+  for (final r in s.runes) {
+    final c = String.fromCharCode(r);
+    if (swaps.containsKey(c)) {
+      b.write(swaps[c]);
+    } else if (r <= 0xFF) {
+      b.write(c);
+    } else {
+      b.write('?');
+    }
+  }
+  return b.toString();
+}
+
+List<int> _text(Generator g, String s, {PosStyles styles = const PosStyles()}) =>
+    g.text(_safe(s), styles: styles);
+
+/// Same as the sale receipt: plain number, no currency symbol.
+String _printMoney(int minor) => BalanceMath.fromMinor(minor).toStringAsFixed(2);
 
 String _totalsRow(String label, String value) {
   final spaceCount = _paperWidthChars - label.length - value.length;
@@ -40,7 +74,7 @@ Future<List<int>> buildBalanceReceiptBytes({
   final generator = Generator(PaperSize.mm58, profile);
   final List<int> bytes = <int>[];
 
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     business.businessName,
     styles: const PosStyles(
       align: PosAlign.center,
@@ -51,7 +85,7 @@ Future<List<int>> buildBalanceReceiptBytes({
   ));
 
   if (business.address.isNotEmpty) {
-    bytes.addAll(generator.text(
+    bytes.addAll(_text(generator, 
       business.address,
       styles: const PosStyles(align: PosAlign.center),
     ));
@@ -62,7 +96,7 @@ Future<List<int>> buildBalanceReceiptBytes({
     if (business.whatsapp.isNotEmpty) 'WA: ${business.whatsapp}',
   ].join(' | ');
   if (contactLine.isNotEmpty) {
-    bytes.addAll(generator.text(
+    bytes.addAll(_text(generator, 
       contactLine,
       styles: const PosStyles(align: PosAlign.center, fontType: PosFontType.fontB),
     ));
@@ -70,7 +104,7 @@ Future<List<int>> buildBalanceReceiptBytes({
 
   bytes.addAll(generator.hr(ch: '-'));
 
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     'BALANCE PAYMENT',
     styles: const PosStyles(
       align: PosAlign.center,
@@ -81,24 +115,24 @@ Future<List<int>> buildBalanceReceiptBytes({
 
   bytes.addAll(generator.hr(ch: '-'));
 
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     'Date: ${_formatDateTime(view.issuedAt)}',
     styles: const PosStyles(align: PosAlign.left),
   ));
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     'Code: ${view.code}',
     styles: const PosStyles(align: PosAlign.left, bold: true),
   ));
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     'Original Receipt: ${view.originalCode}',
     styles: const PosStyles(align: PosAlign.left, bold: true),
   ));
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     'Cashier: ${view.cashierName}',
     styles: const PosStyles(align: PosAlign.left),
   ));
   if (view.customerName.isNotEmpty) {
-    bytes.addAll(generator.text(
+    bytes.addAll(_text(generator, 
       'Customer: ${view.customerName}',
       styles: const PosStyles(align: PosAlign.left),
     ));
@@ -106,11 +140,11 @@ Future<List<int>> buildBalanceReceiptBytes({
 
   bytes.addAll(generator.hr(ch: '-'));
 
-  bytes.addAll(generator.text(
-    _totalsRow('Previous Balance', view.money(view.previousMinor)),
+  bytes.addAll(_text(generator, 
+    _totalsRow('Previous Balance', _printMoney(view.previousMinor)),
   ));
-  bytes.addAll(generator.text(
-    _totalsRow('PAID NOW', view.money(view.paidMinor)),
+  bytes.addAll(_text(generator, 
+    _totalsRow('PAID NOW', _printMoney(view.paidMinor)),
     styles: const PosStyles(
       bold: true,
       height: PosTextSize.size2,
@@ -118,31 +152,31 @@ Future<List<int>> buildBalanceReceiptBytes({
     ),
   ));
   bytes.addAll(generator.hr(ch: '='));
-  bytes.addAll(generator.text(
-    _totalsRow('REMAINING', view.money(view.remainingMinor)),
+  bytes.addAll(_text(generator, 
+    _totalsRow('REMAINING', _printMoney(view.remainingMinor)),
     styles: const PosStyles(bold: true),
   ));
   if (view.settled) {
-    bytes.addAll(generator.text(
+    bytes.addAll(_text(generator, 
       'Fully paid',
       styles: const PosStyles(align: PosAlign.center, bold: true),
     ));
     for (final line in view.couponLines) {
-      bytes.addAll(generator.text(
+      bytes.addAll(_text(generator, 
         line,
         styles: const PosStyles(align: PosAlign.center),
       ));
     }
   }
 
-  bytes.addAll(generator.text(
+  bytes.addAll(_text(generator, 
     'Payment: ${view.paymentMethod}',
     styles: const PosStyles(align: PosAlign.left, bold: true),
   ));
 
   if (business.footnote.isNotEmpty) {
     bytes.addAll(generator.hr(ch: '-'));
-    bytes.addAll(generator.text(
+    bytes.addAll(_text(generator, 
       business.footnote,
       styles: const PosStyles(align: PosAlign.center),
     ));
