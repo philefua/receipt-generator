@@ -58,7 +58,7 @@ class ReceiptGeneratorApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Printiverse',
+      title: 'PrintiBooks',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
