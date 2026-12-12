@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import 'features/coupons/trusted_clock.dart';
+import 'features/finance/auto_backup_service.dart';
 import 'features/finance/backup_service.dart';
 import 'features/finance/finance_boxes.dart';
 import 'features/finance/widgets/log_expense_action.dart';
@@ -76,8 +78,9 @@ class RootShell extends StatefulWidget {
   State<RootShell> createState() => _RootShellState();
 }
 
-class _RootShellState extends State<RootShell> {
+class _RootShellState extends State<RootShell> with WidgetsBindingObserver {
   int _selectedIndex = 0;
+  Timer? _autoBackupTimer;
 
   bool _isCheckingLicense = true;
   bool _isLicensed = false;
@@ -96,8 +99,35 @@ class _RootShellState extends State<RootShell> {
   void initState() {
     super.initState();
     _runAutoSyncIfDue();
+    WidgetsBinding.instance.addObserver(this);
+    _autoBackupTimer = Timer.periodic(
+      const Duration(hours: 1),
+      (_) => _runAutoBackupIfDue(),
+    );
+    Future<void>.delayed(const Duration(seconds: 15), _runAutoBackupIfDue);
     _checkLicenseStatus();
     _ensureDeviceRegistered();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _autoBackupTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _runAutoBackupIfDue();
+    }
+  }
+
+  /// Uploads a full backup to Google Drive when the manager's schedule says
+  /// one is due. Silent; the result shows on the Backup & Restore page.
+  Future<void> _runAutoBackupIfDue() async {
+    if (!mounted || !_isLicensed) return;
+    await AutoBackupService.runIfDue();
   }
 
   Future<void> _checkLicenseStatus() async {

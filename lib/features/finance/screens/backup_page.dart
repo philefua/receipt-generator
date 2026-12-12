@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../../services/google_drive_service.dart';
+import '../auto_backup_schedule.dart';
+import '../auto_backup_service.dart';
 import '../backup_service.dart';
 
 /// Manager-only: make a full backup file (saved or shared, or sent to Google
@@ -323,6 +325,8 @@ class _ManagerBackupPageState extends State<ManagerBackupPage> {
             ),
           ),
           const SizedBox(height: 24),
+          _autoBackupCard(theme, signedIn),
+          const SizedBox(height: 24),
           Text('Restore', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           OutlinedButton.icon(
@@ -358,6 +362,106 @@ class _ManagerBackupPageState extends State<ManagerBackupPage> {
             style: theme.textTheme.bodySmall,
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _setFrequency(AutoBackupFrequency f) async {
+    await AutoBackupService.setFrequency(f);
+    if (mounted) setState(() {});
+    if (f != AutoBackupFrequency.off &&
+        _drive.isSignedIn &&
+        AutoBackupService.isDueNow()) {
+      setState(() => _busy = true);
+      try {
+        final ok = await AutoBackupService.runNow();
+        _snack(
+          ok
+              ? 'Backup uploaded to Google Drive.'
+              : AutoBackupService.lastMessage,
+          error: !ok,
+        );
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
+    }
+  }
+
+  Widget _autoBackupCard(ThemeData theme, bool signedIn) {
+    final f = AutoBackupService.frequency;
+    final lastOk = AutoBackupService.lastSuccessAt;
+    final tried = AutoBackupService.lastAttemptAt;
+    final failed = tried != null && !AutoBackupService.lastAttemptOk;
+    final next = AutoBackupService.nextDueDay();
+    final today = DateTime.now();
+    var nextText = '';
+    if (next != null) {
+      final isToday = next.year == today.year &&
+          next.month == today.month &&
+          next.day == today.day;
+      nextText = isToday
+          ? 'Next backup: today, as soon as the app is open.'
+          : 'Next backup: on or after ${DateFormat('d MMM yyyy').format(next)}, '
+              'when the app is open.';
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Automatic backup to Google Drive',
+                style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final option in AutoBackupFrequency.values)
+                  ChoiceChip(
+                    label: Text(option.label),
+                    selected: f == option,
+                    onSelected: _busy ? null : (_) => _setFrequency(option),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (f == AutoBackupFrequency.off)
+              Text(
+                'Off. A backup is made only when you tap the buttons above.',
+                style: theme.textTheme.bodySmall,
+              ),
+            if (f != AutoBackupFrequency.off) ...[
+              Text(nextText, style: theme.textTheme.bodySmall),
+              Text(
+                lastOk == null
+                    ? 'No automatic backup has reached Google Drive yet.'
+                    : 'Last automatic backup: ${_fmt.format(lastOk)}',
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (f != AutoBackupFrequency.off && !signedIn)
+              Text(
+                'Connect your Google account above, or automatic backups '
+                'cannot run.',
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.error),
+              ),
+            if (f != AutoBackupFrequency.off && failed)
+              Text(
+                'Last attempt failed (${_fmt.format(tried)}): '
+                '${AutoBackupService.lastMessage}',
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.error),
+              ),
+            const SizedBox(height: 4),
+            Text(
+              'Runs while the app is open: when it starts, when you come '
+              'back to it, and hourly while it stays open.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
       ),
     );
   }
