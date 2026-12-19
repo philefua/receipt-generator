@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../../models/receipt.dart';
@@ -9,6 +8,8 @@ import '../../../state/app_state_controller.dart';
 import '../balance_math.dart';
 import '../balance_repository.dart';
 import '../widgets/balance_receipt_preview.dart';
+import '../widgets/owing_customers_sheet.dart';
+import '../widgets/owing_reminder_button.dart';
 
 /// Cashier screen for a customer paying off what they owe. Completely separate
 /// from the sale flow: it never touches the cart, the sale counter or the
@@ -64,41 +65,10 @@ class _BalancePaymentPageState extends State<BalancePaymentPage> {
       );
       return;
     }
-    final dateFormat = DateFormat('d MMM yyyy');
     final code = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
-      builder: (ctx) => SafeArea(
-        child: ConstrainedBox(
-          constraints:
-              BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.7),
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text(
-                  'Customers who still owe',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-              ),
-              for (final o in open)
-                ListTile(
-                  title: Text(o.sale.customerName.isNotEmpty
-                      ? o.sale.customerName
-                      : 'Walk-in customer'),
-                  subtitle: Text(
-                      '${o.sale.receiptCode} • ${dateFormat.format(o.sale.issuedAt)}'),
-                  trailing: Text(
-                    '$currency${BalanceMath.fromMinor(o.outstandingMinor).toStringAsFixed(2)}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  onTap: () => Navigator.of(ctx).pop(o.sale.receiptCode),
-                ),
-            ],
-          ),
-        ),
-      ),
+      builder: (ctx) => OwingCustomersSheet(open: open, currency: currency),
     );
     if (code != null && mounted) {
       _codeController.text = code;
@@ -240,6 +210,10 @@ class _BalancePaymentPageState extends State<BalancePaymentPage> {
                           const Padding(
                             padding: EdgeInsets.only(top: 8),
                             child: Text('This receipt is fully paid.'),
+                          ),
+                        if (look.outstandingMinor > 0)
+                          OwingReminderButton(
+                            whatsapp: look.original!.customerWhatsapp,
                           ),
                       ],
                     ),
