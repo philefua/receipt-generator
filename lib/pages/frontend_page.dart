@@ -287,7 +287,8 @@ class _FrontendPageState extends State<FrontendPage> {
 
   double _resolveDepositPaid(double totalPayable) {
     final entered = double.tryParse(_depositController.text.trim());
-    if (entered == null || entered <= 0) return totalPayable;
+    // Blank = paid in full. A typed 0 = nothing paid yet (all of it is owed).
+    if (entered == null || entered < 0) return totalPayable;
     if (entered >= totalPayable) return totalPayable;
     return entered;
   }
@@ -652,7 +653,7 @@ class _FrontendPageState extends State<FrontendPage> {
     final depositPaid = _resolveDepositPaid(totalPayable);
     final balanceOwed = _resolveBalanceOwed(totalPayable);
     final hasPartialDeposit = _depositController.text.trim().isNotEmpty &&
-        (double.tryParse(_depositController.text.trim()) ?? 0) > 0 &&
+        (double.tryParse(_depositController.text.trim()) ?? -1) >= 0 &&
         balanceOwed > 0;
 
     return Card(
@@ -705,7 +706,7 @@ class _FrontendPageState extends State<FrontendPage> {
                 labelText: 'Deposit Paid (optional)',
                 border: OutlineInputBorder(),
                 prefixIcon: Icon(Icons.savings_outlined),
-                hintText: 'Leave blank if paid in full',
+                hintText: 'Blank = paid in full, 0 = nothing paid yet',
               ),
             ),
             if (hasPartialDeposit) ...[

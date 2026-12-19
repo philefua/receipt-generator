@@ -414,7 +414,8 @@ class AppStateController extends ChangeNotifier {
         .toList(growable: false);
 
     final resolvedTotalPayable = totalPayable;
-    final resolvedDepositPaid = (depositPaid == null || depositPaid <= 0)
+    // Blank (null) = paid in full. An explicit 0 means nothing paid yet.
+    final resolvedDepositPaid = (depositPaid == null || depositPaid < 0)
         ? resolvedTotalPayable
         : (depositPaid > resolvedTotalPayable
             ? resolvedTotalPayable
