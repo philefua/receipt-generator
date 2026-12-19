@@ -1,12 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:hive/hive.dart';
+import 'package:provider/provider.dart';
 
 import '../../../models/receipt.dart';
+import '../../../services/whatsapp_share_service.dart';
+import '../../../state/app_state_controller.dart';
 import '../balance_math.dart';
 import '../balance_repository.dart';
 import '../job_delivery.dart';
 import '../legacy_link_repository.dart';
+import '../reminder_log.dart';
+import '../reminder_logic.dart';
 import '../writeoff_totals.dart';
+import 'remind_all_page.dart';
 import 'settle_balances_page.dart';
 
 class CustomerBalancesPage extends StatefulWidget {
@@ -20,7 +26,51 @@ class _CustomerBalancesPageState extends State<CustomerBalancesPage> {
   final repo = JobDeliveryRepository.instance;
   String query = '';
 
-  String money(int k) => '₦${(k / 100).toStringAsFixed(2)}';
+  String money(int k) => '\u20A6${(k / 100).toStringAsFixed(2)}';
+
+  /// Opens the customer's WhatsApp chat with the reminder ready to send.
+  /// Asks first when the same customer was already reminded today.
+  Future<void> _remind(ReminderTarget target) async {
+    final settings = context.read<AppStateController>().settings;
+    if (ReminderLog.remindedToday(target.phone)) {
+      final who = target.name.isEmpty ? 'This customer' : target.name;
+      final again = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Already reminded today'),
+          content: Text('$who was already reminded today. '
+              'Send another reminder?'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Send again'),
+            ),
+          ],
+        ),
+      );
+      if (again != true || !mounted) return;
+    }
+    final result = await WhatsappShareService.instance.openWhatsAppChat(
+      phoneNumber: target.phone,
+      message: ReminderLogic.buildMessage(
+        target: target,
+        businessName: settings.businessName,
+        currency: settings.currencySymbol,
+      ),
+    );
+    if (result.success) await ReminderLog.markReminded(target.phone);
+    if (!mounted) return;
+    setState(() {});
+    if (!result.success) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(result.message)),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -53,8 +103,37 @@ class _CustomerBalancesPageState extends State<CustomerBalancesPage> {
             : '${r.receiptCode} ${r.customerName}'.toLowerCase().contains(q))
         .toList();
 
+    // Customers who owe, grouped by WhatsApp number, for the reminders.
+    final targets = ReminderLogic.targets([
+      for (final r in sales)
+        OwingSale(
+          code: r.receiptCode,
+          issuedAt: r.issuedAt,
+          customerName: r.customerName,
+          customerWhatsapp: r.customerWhatsapp,
+          outstandingMinor: jobs[r.receiptCode]!.outstandingMinor,
+        ),
+    ]);
+    final targetByPhone = {for (final t in targets) t.phone: t};
+    final now = DateTime.now();
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Customer deposits and receivables')),
+      appBar: AppBar(
+        title: const Text('Customer deposits and receivables'),
+        actions: [
+          TextButton.icon(
+            onPressed: targets.isEmpty
+                ? null
+                : () async {
+                    await Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => RemindAllPage(targets: targets)));
+                    if (mounted) setState(() {});
+                  },
+            icon: const Icon(Icons.campaign_outlined),
+            label: Text('Remind all (${targets.length})'),
+          ),
+        ],
+      ),
       body: Column(
         children: [
           ListTile(
@@ -84,22 +163,41 @@ class _CustomerBalancesPageState extends State<CustomerBalancesPage> {
                 final r = shown[i];
                 final job = jobs[r.receiptCode]!;
                 final pending = repo.isPending(r.receiptCode);
+                final target = job.outstandingMinor > 0
+                    ? targetByPhone[
+                        ReminderLogic.normalizePhone(r.customerWhatsapp)]
+                    : null;
+                final detail = 'Paid ${money(job.paidMinor)} \u00B7 '
+                    'Owing ${money(job.outstandingMinor)} \u00B7 '
+                    '${pending ? 'Not delivered' : 'Delivered'}';
                 return ListTile(
+                  isThreeLine: target != null,
                   title: Text('${r.receiptCode}  ${r.customerName}'),
-                  subtitle: Text('Paid ${money(job.paidMinor)} · '
-                      'Owing ${money(job.outstandingMinor)} · '
-                      '${pending ? 'Not delivered' : 'Delivered'}'),
-                  trailing: TextButton(
-                    onPressed: () async {
-                      if (pending) {
-                        await repo.markDelivered(
-                            r.receiptCode, DateTime.now());
-                      } else {
-                        await repo.markPending(r.receiptCode);
-                      }
-                      if (mounted) setState(() {});
-                    },
-                    child: Text(pending ? 'Delivered' : 'Not delivered'),
+                  subtitle: Text(target == null
+                      ? detail
+                      : '$detail\n${ReminderLogic.lastRemindedLabel(ReminderLog.lastReminded(target.phone), now)}'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (target != null)
+                        IconButton(
+                          tooltip: 'Remind on WhatsApp',
+                          icon: const Icon(Icons.chat_outlined),
+                          onPressed: () => _remind(target),
+                        ),
+                      TextButton(
+                        onPressed: () async {
+                          if (pending) {
+                            await repo.markDelivered(
+                                r.receiptCode, DateTime.now());
+                          } else {
+                            await repo.markPending(r.receiptCode);
+                          }
+                          if (mounted) setState(() {});
+                        },
+                        child: Text(pending ? 'Delivered' : 'Not delivered'),
+                      ),
+                    ],
                   ),
                 );
               },
