@@ -3,6 +3,9 @@ import 'package:provider/provider.dart';
 
 import '../features/coupons/applied_coupon.dart';
 import '../features/coupons/coupon_service.dart';
+import '../features/customer_suggestions/customer_directory.dart';
+import '../features/customer_suggestions/customer_suggest_field.dart';
+import '../features/customer_suggestions/device_contacts.dart';
 import '../features/finance/widgets/balance_payment_button.dart';
 import '../models/product_preset.dart';
 import '../models/receipt.dart';
@@ -33,6 +36,15 @@ class _FrontendPageState extends State<FrontendPage> {
   final TextEditingController _couponController = TextEditingController();
   final TextEditingController _depositController = TextEditingController();
 
+  final FocusNode _customerNameFocus = FocusNode();
+  final FocusNode _customerWhatsappFocus = FocusNode();
+
+  static const DeviceContacts _deviceContacts = DeviceContacts();
+  List<RawCustomer> _contacts = const [];
+  CustomerDirectory _directory = CustomerDirectory.empty;
+  bool _contactsAllowed = true;
+  DateTime? _contactsReadAt;
+
   ProductPreset? _selectedPreset;
   String _paymentMethod = 'Cash';
   bool _customerFieldsValid = false;
@@ -47,6 +59,53 @@ class _FrontendPageState extends State<FrontendPage> {
     _customerNameController.addListener(_revalidateCustomerFields);
     _customerWhatsappController.addListener(_revalidateCustomerFields);
     _depositController.addListener(() => setState(() {}));
+    _customerNameFocus.addListener(_onCustomerFocus);
+    _customerWhatsappFocus.addListener(_onCustomerFocus);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadContacts(ask: true);
+    });
+  }
+
+  /// Past receipts are available at once; contacts are added when allowed.
+  void _rebuildDirectory() {
+    final history = context.read<AppStateController>().receiptHistory;
+    _directory = CustomerDirectory.build(
+      receipts: history.map(
+        (r) => (name: r.customerName, phone: r.customerWhatsapp),
+      ),
+      contacts: _contacts,
+    );
+  }
+
+  Future<void> _loadContacts({bool ask = false}) async {
+    _rebuildDirectory();
+    final allowed = await _deviceContacts.allowed(ask: ask);
+    if (!mounted) return;
+    if (allowed) {
+      _contactsReadAt = DateTime.now();
+      final contacts = await _deviceContacts.read();
+      if (!mounted) return;
+      _contacts = contacts;
+    } else {
+      _contacts = const [];
+    }
+    _rebuildDirectory();
+    setState(() => _contactsAllowed = allowed);
+  }
+
+  /// Picks up newly saved contacts when a customer field is tapped, at most
+  /// once every 30 seconds. Never shows the permission dialog.
+  void _onCustomerFocus() {
+    if (!_customerNameFocus.hasFocus && !_customerWhatsappFocus.hasFocus) {
+      return;
+    }
+    final last = _contactsReadAt;
+    if (last == null ||
+        DateTime.now().difference(last) > const Duration(seconds: 30)) {
+      _loadContacts();
+    } else {
+      _rebuildDirectory();
+    }
   }
 
   bool _isValidWhatsappFormat(String value) {
@@ -65,6 +124,8 @@ class _FrontendPageState extends State<FrontendPage> {
   void dispose() {
     _customerNameController.dispose();
     _customerWhatsappController.dispose();
+    _customerNameFocus.dispose();
+    _customerWhatsappFocus.dispose();
     _itemNameController.dispose();
     _itemPriceController.dispose();
     _quantityController.dispose();
@@ -340,6 +401,7 @@ class _FrontendPageState extends State<FrontendPage> {
       _couponController.clear();
       _couponError = null;
       _depositController.clear();
+      _rebuildDirectory(); // the customer just saved is suggested next time
       setState(() => _paymentMethod = 'Cash');
 
       showDialog(
@@ -433,8 +495,12 @@ class _FrontendPageState extends State<FrontendPage> {
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 12),
-              TextFormField(
+              CustomerSuggestField(
                 controller: _customerNameController,
+                focusNode: _customerNameFocus,
+                directory: () => _directory,
+                valueOf: (s) => s.name,
+                onPicked: (s) => _customerWhatsappController.text = s.phone,
                 decoration: const InputDecoration(
                   labelText: 'Customer Name',
                   border: OutlineInputBorder(),
@@ -445,8 +511,12 @@ class _FrontendPageState extends State<FrontendPage> {
                     : null,
               ),
               const SizedBox(height: 12),
-              TextFormField(
+              CustomerSuggestField(
                 controller: _customerWhatsappController,
+                focusNode: _customerWhatsappFocus,
+                directory: () => _directory,
+                valueOf: (s) => s.phone,
+                onPicked: (s) => _customerNameController.text = s.name,
                 keyboardType: TextInputType.phone,
                 decoration: const InputDecoration(
                   labelText: 'WhatsApp Number',
@@ -464,6 +534,15 @@ class _FrontendPageState extends State<FrontendPage> {
                   return null;
                 },
               ),
+              if (!_contactsAllowed)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => _loadContacts(ask: true),
+                    icon: const Icon(Icons.contacts_outlined),
+                    label: const Text('Allow contacts for more suggestions'),
+                  ),
+                ),
             ],
           ),
         ),
