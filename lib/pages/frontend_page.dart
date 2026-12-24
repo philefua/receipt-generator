@@ -6,6 +6,7 @@ import '../features/coupons/coupon_service.dart';
 import '../features/customer_suggestions/customer_directory.dart';
 import '../features/customer_suggestions/customer_suggest_field.dart';
 import '../features/customer_suggestions/device_contacts.dart';
+import '../features/customer_suggestions/phone_input.dart';
 import '../features/finance/widgets/balance_payment_button.dart';
 import '../models/product_preset.dart';
 import '../models/receipt.dart';
@@ -50,8 +51,6 @@ class _FrontendPageState extends State<FrontendPage> {
   bool _customerFieldsValid = false;
   bool _checkingCoupon = false;
   String? _couponError;
-
-  static final RegExp _whatsappFormatRegex = RegExp(r'^\+\d{8,15}$');
 
   @override
   void initState() {
@@ -108,15 +107,22 @@ class _FrontendPageState extends State<FrontendPage> {
     }
   }
 
-  bool _isValidWhatsappFormat(String value) {
-    return _whatsappFormatRegex.hasMatch(value.trim());
-  }
+  /// Shown under the number field when the saved form differs from the typed
+  /// one, so the cashier can check it.
+  String? _savedNumberNote;
 
   void _revalidateCustomerFields() {
-    final valid = _customerNameController.text.trim().isNotEmpty &&
-        _isValidWhatsappFormat(_customerWhatsappController.text);
-    if (valid != _customerFieldsValid) {
-      setState(() => _customerFieldsValid = valid);
+    final saved = PhoneInput.toSaved(_customerWhatsappController.text);
+    final valid =
+        _customerNameController.text.trim().isNotEmpty && saved != null;
+    final note = saved == null || saved == _customerWhatsappController.text.trim()
+        ? null
+        : 'Will save as $saved';
+    if (valid != _customerFieldsValid || note != _savedNumberNote) {
+      setState(() {
+        _customerFieldsValid = valid;
+        _savedNumberNote = note;
+      });
     }
   }
 
@@ -389,7 +395,9 @@ class _FrontendPageState extends State<FrontendPage> {
       final receipt = await controller.finalizeAndSaveReceipt(
         cashierName: 'Front Desk',
         customerName: _customerNameController.text.trim(),
-        customerWhatsapp: _customerWhatsappController.text.trim(),
+        // The form has already refused anything toSaved cannot read.
+        customerWhatsapp:
+            PhoneInput.toSaved(_customerWhatsappController.text)!,
         paymentMethod: _paymentMethod,
         couponReference: controller.appliedCoupon?.code ?? '',
         depositPaid: depositPaid,
@@ -518,18 +526,19 @@ class _FrontendPageState extends State<FrontendPage> {
                 valueOf: (s) => s.phone,
                 onPicked: (s) => _customerNameController.text = s.name,
                 keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'WhatsApp Number',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.chat_outlined),
-                  hintText: 'e.g. +2348023920619',
+                  border: const OutlineInputBorder(),
+                  prefixIcon: const Icon(Icons.chat_outlined),
+                  hintText: 'e.g. 08023920619 or +2348023920619',
+                  helperText: _savedNumberNote,
                 ),
                 validator: (value) {
                   if (value == null || value.trim().isEmpty) {
                     return 'WhatsApp number is required';
                   }
-                  if (!_isValidWhatsappFormat(value)) {
-                    return 'Enter number in international format, e.g. +2348023920619';
+                  if (PhoneInput.toSaved(value) == null) {
+                    return 'Enter e.g. 08023920619 or +2348023920619';
                   }
                   return null;
                 },
